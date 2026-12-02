@@ -469,7 +469,7 @@ static struct ggml_tensor * qw3lm_head_rows(struct ggml_context * ctx, Qwen3LM *
     // Quantized views are not supported by Hexagon; cache independent row
     // windows instead. Keep the source in its original format when copying.
     if (std::getenv("YUE_HEXAGON_HEAD_SLICES") && ggml_is_quantized(m->lm_head->type)
-        && row0 >= 0 && rows > 0 && row0 + rows <= m->cfg.vocab_size) {
+        && row0 == 0 && rows > 0 && row0 + rows <= m->cfg.vocab_size) {
         for (auto & slice : m->head_slices)
             if (slice.row0 == row0 && slice.rows == rows) return slice.tensor;
         ggml_init_params p = { ggml_tensor_overhead() + 1024, nullptr, true };
