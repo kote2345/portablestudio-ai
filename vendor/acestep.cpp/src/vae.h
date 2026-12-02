@@ -118,6 +118,16 @@ static void vae_fuse_wn_ct(struct ggml_tensor * dst, const GGUFModel & gf, const
             w[i * dim0 + d] = vv * s;    // transposed: [k_oc * IC + ic]
         }
     }
+    if(std::getenv("ACE_NPU_CONVT_SHUFFLE")) {
+        int channels=(int)mv->ne[1], stride=(int)mv->ne[0]/2;
+        std::vector<float> packed(w.size());
+        for(int c=0;c<channels;++c)for(int r=0;r<stride;++r)for(int ic=0;ic<dim0;++ic) {
+            size_t base=2*((size_t)ic+(size_t)dim0*(r+stride*c));
+            packed[base]=w[((size_t)c*2*stride+r+stride)*dim0+ic];
+            packed[base+1]=w[((size_t)c*2*stride+r)*dim0+ic];
+        }
+        w.swap(packed);
+    }
     if (dst->type == GGML_TYPE_F16) {
         std::vector<ggml_fp16_t> w16(w.size());
         ggml_fp32_to_fp16_row(w.data(), w16.data(), (int) w.size());
@@ -194,7 +204,9 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
         int C        = out_ch[i];
         b.sa         = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, in_ch[i]);
         b.sb         = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, in_ch[i]);
-        b.ctw        = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, in_ch[i], b.kernel * out_ch[i]);
+        b.ctw        = std::getenv("ACE_NPU_CONVT_SHUFFLE") ?
+            ggml_new_tensor_3d(ctx,GGML_TYPE_F16,2,in_ch[i],b.stride*out_ch[i]) :
+            ggml_new_tensor_2d(ctx, GGML_TYPE_F16, in_ch[i], b.kernel * out_ch[i]);
         b.ctb        = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, out_ch[i]);
         for (int r = 0; r < 3; r++) {
             VAEResUnit & ru = b.ru[r];
@@ -308,6 +320,16 @@ static struct ggml_tensor * vae_conv_t1d(struct ggml_context * ctx,
                                          int                   padding,
                                          int                   oc) {
     // Step 1: Transpose x from [T_in, IC] to [IC, T_in] (contiguous copy)
+    if(std::getenv("ACE_NPU_CONVT_SHUFFLE")) {
+        auto conv=vae_conv1d(ctx,w,nullptr,x,1,1,1);
+        const int64_t t=conv->ne[0];
+        auto phases=ggml_reshape_3d(ctx,conv,t,stride,oc);
+        auto ordered=ggml_cont(ctx,ggml_permute(ctx,phases,1,0,2,3));
+        auto flat=ggml_reshape_2d(ctx,ordered,t*stride,oc);
+        auto y=ggml_cont(ctx,ggml_view_2d(ctx,flat,t*stride-2*padding,oc,flat->nb[1],padding*sizeof(float)));
+        if(b)y=ggml_add(ctx,y,ggml_reshape_2d(ctx,b,1,b->ne[0]));
+        return y;
+    }
     struct ggml_tensor * xt = ggml_cont(ctx, ggml_transpose(ctx, x));
 
     // Step 2: GEMM: contracts over IC (ne[0] of both)

@@ -99,10 +99,14 @@ Java_com_acestep_mobile_Engine_run(JNIEnv * env, jclass, jstring models, jstring
     const bool hexagon = std::string(d).find("HTP") == 0;
     if (hexagon) {
         setenv("ACE_HEXAGON_MLP_SCALE", "1", 1);
+        setenv("ACE_NPU_CONVT_SHUFFLE", "1", 1);
 #ifdef ACESTEP_HEXAGON
         ggml_backend_hexagon_reg();
 #endif
-    } else unsetenv("ACE_HEXAGON_MLP_SCALE");
+    } else {
+        unsetenv("ACE_HEXAGON_MLP_SCALE");
+        unsetenv("ACE_NPU_CONVT_SHUFFLE");
+    }
     if (vulkan && (flags & 8)) setenv("ACE_VULKAN_FLASH_ATTENTION", "1", 1);
     else unsetenv("ACE_VULKAN_FLASH_ATTENTION");
     if (!vulkan) {

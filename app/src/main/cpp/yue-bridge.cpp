@@ -42,8 +42,13 @@ Java_com_acestep_mobile_YueEngine_run(JNIEnv * env, jclass, jobjectArray argv, j
     bool htp = false;
     for (size_t i=1; i+1<args.size(); ++i)
         if (args[i]=="--device" && args[i+1].rfind("HTP",0)==0) htp=true;
-    if (htp) setenv("YUE_HEXAGON_HEAD_SLICES","1",1);
-    else unsetenv("YUE_HEXAGON_HEAD_SLICES");
+    if (htp) {
+        setenv("YUE_HEXAGON_HEAD_SLICES","1",1);
+        setenv("YUE_NPU_CONVT_SHUFFLE","1",1);
+    } else {
+        unsetenv("YUE_HEXAGON_HEAD_SLICES");
+        unsetenv("YUE_NPU_CONVT_SHUFFLE");
+    }
     std::vector<char *> ptrs;
     for(auto & s:args) ptrs.push_back(&s[0]);
     const char * chars=env->GetStringUTFChars(logPath,nullptr);
