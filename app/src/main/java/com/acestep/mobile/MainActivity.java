@@ -677,7 +677,8 @@ public class MainActivity extends Activity {
         saveYueSettings();
         final Models.Item backbone=yueSelected[0],vae=yueSelected[1];
         final String cot=(String)yueCot.getSelectedItem(), device=yueBackend.getSelectedItemPosition()==2?"HTP0":yueBackend.getSelectedItemPosition()==1?"Vulkan0":"CPU";
-        final int cpuThreads=yueThreads.getSelectedItemPosition()+1;
+        // With bounded DSP polling, extra CPU workers slow down NPU decoding.
+        final int cpuThreads="HTP0".equals(device)?Math.min(4,yueThreads.getSelectedItemPosition()+1):yueThreads.getSelectedItemPosition()+1;
         final String lora=selectedLora(true);
         final org.json.JSONArray loraStack;
         try{
@@ -1962,9 +1963,9 @@ public class MainActivity extends Activity {
         saveSettings();
         int length = seconds;
         int threads = threadSelector.getSelectedItemPosition()+1;
-        final int selectedThreads = threads;
         final String device = backendSelector.getSelectedItemPosition() == 2 ? "HTP0" :
             backendSelector.getSelectedItemPosition() == 1 ? "Vulkan0" : "CPU";
+        final int selectedThreads = "HTP0".equals(device) ? Math.min(4,threads) : threads;
         final int gpuFlags = (vkAsync.isChecked() ? 1 : 0) | (vkFusion.isChecked() ? 2 : 0)
             | (vkDot.isChecked() ? 4 : 0) | (vkFlash.isChecked() ? 8 : 0) | (vkCfg.isChecked() ? 16 : 0);
         final int nodes, chunk, overlap;

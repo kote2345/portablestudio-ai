@@ -120,12 +120,30 @@ if(EXISTS "${YUE}/tools/yue-synth.cpp")
     target_include_directories(yueengine PRIVATE "${YUE}/src" "${YUE}" "${YUE}/vendor/yyjson"
         "${CMAKE_CURRENT_BINARY_DIR}/yue-version" "${UPSTREAM}/ggml/include")
     target_compile_options(yueengine PRIVATE -fvisibility=hidden)
-    target_link_options(yueengine PRIVATE -Wl,-Bsymbolic)
+    target_link_options(yueengine PRIVATE -Wl,-Bsymbolic -Wl,--exclude-libs,ALL)
     target_link_libraries(yueengine PRIVATE yyjson ggml log)
 endif()
 if(ACESTEP_HEXAGON)
     target_compile_definitions(acestep PRIVATE ACESTEP_HEXAGON)
     target_link_libraries(acestep PRIVATE ggml-hexagon)
+    target_link_options(acestep PRIVATE -Wl,-Bsymbolic -Wl,--exclude-libs,ALL)
+    set_source_files_properties(hexagon-polling.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+    set_source_files_properties(levo-hexagon-polling.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
+    foreach(engine acestep yueengine levoengine)
+        if(TARGET ${engine})
+            # Each engine gets its own bounded-polling host backend. Neither
+            # the upstream backend sources nor the DSP libraries are modified.
+            if(engine STREQUAL "levoengine")
+                target_sources(${engine} PRIVATE levo-hexagon-polling.cpp)
+            else()
+                target_sources(${engine} PRIVATE hexagon-polling.cpp)
+            endif()
+            target_include_directories(${engine} PRIVATE
+                "${UPSTREAM}/ggml/src/ggml-hexagon"
+                "$<TARGET_PROPERTY:ggml-hexagon,INCLUDE_DIRECTORIES>")
+            target_link_libraries(${engine} PRIVATE htp_iface)
+        endif()
+    endforeach()
 endif()
 
 if(ACESTEP_HEXAGON)

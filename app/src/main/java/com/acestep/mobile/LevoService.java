@@ -132,13 +132,15 @@ public final class LevoService extends Service {
                     File audio=new File(tracks,"levo2-"+System.currentTimeMillis()+".wav");
                     if(cancelled)throw new IOException("Cancelled");
                     boolean npu=intent.getBooleanExtra("npu",false);
+                    int threads=intent.getIntExtra("cpu_threads",1);
+                    if(npu)threads=Math.min(4,threads);
                     String npuPath=npu?prepareNpuLibraries():"";
                     generating=true;
                     String error=LevoEngine.run(new File(models(),names[0]).getPath(),new File(models(),names[1]).getPath(),
                         new File(models(),names[2]).getPath(),intent.getStringExtra("caption"),intent.getStringExtra("lyrics"),
                         audio.getPath(),logFile.getPath(),seconds,steps,intent.getLongExtra("seed",0),
                         intent.getFloatExtra("cfg_scale",1f),intent.getFloatExtra("flow_cfg_scale",1f),
-                        intent.getFloatExtra("temperature",0.9f),intent.getIntExtra("cpu_threads",1),npu,npuPath);
+                        intent.getFloatExtra("temperature",0.9f),threads,npu,npuPath);
                     generating=false;
                     if(!error.isEmpty())throw new IOException(error);
                     JSONObject meta=new JSONObject().put("family","LeVo 2").put("backend",npu?"HTP0":"CPU")
@@ -147,7 +149,7 @@ public final class LevoService extends Service {
                         .put("cfg_scale",intent.getFloatExtra("cfg_scale",1f))
                         .put("flow_cfg_scale",intent.getFloatExtra("flow_cfg_scale",1f))
                         .put("temperature",intent.getFloatExtra("temperature",0.9f))
-                        .put("cpu_threads",intent.getIntExtra("cpu_threads",1))
+                        .put("cpu_threads",threads)
                         .put("seed",intent.getLongExtra("seed",0)).put("model",names[0]).put("flow",names[1]).put("vae",names[2]);
                     try(FileOutputStream out=new FileOutputStream(audio.getPath()+".meta.json")){
                         out.write(meta.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));}
