@@ -1,4 +1,7 @@
-# PortableStudio AI
+<h1>
+  <img src="app/src/main/res/drawable-nodpi/portable_icon.png" alt="" width="48" align="center">
+  PortableStudio AI
+</h1>
 
 Generate music locally on your Android device with **ACE-Step 1.5**, including
 the **XL** family, and **YuE2**. No generation server or account is required.
