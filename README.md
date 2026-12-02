@@ -4,15 +4,15 @@
 </h1>
 
 Generate music locally on your Android device with **ACE-Step 1.5**, including
-the **XL** family, and **YuE2**. No generation server or account is required.
+the **XL** family, **YuE2**, and **LeVo 2**. No generation server or account is required.
 
 ## Screenshots
 
 <p align="center">
-  <img src="1.jpg" alt="PortableStudio AI screenshot 1" width="23%">
-  <img src="2.jpg" alt="PortableStudio AI screenshot 2" width="23%">
-  <img src="3.jpg" alt="PortableStudio AI screenshot 3" width="23%">
-  <img src="4.jpg" alt="PortableStudio AI screenshot 4" width="23%">
+  <img src="pics/1.jpg" alt="PortableStudio AI screenshot 1" width="23%">
+  <img src="pics/2.jpg" alt="PortableStudio AI screenshot 2" width="23%">
+  <img src="pics/3.jpg" alt="PortableStudio AI screenshot 3" width="23%">
+  <img src="pics/4.jpg" alt="PortableStudio AI screenshot 4" width="23%">
 </p>
 
 ## Features
@@ -32,11 +32,20 @@ the **XL** family, and **YuE2**. No generation server or account is required.
 - Customize duration, seeds, sampling and generation settings.
 - Use LoRA adapters, including multiple adapters.
 
+### LeVo 2
+
+- Generate music from a text description, with lyrics or as an instrumental.
+- Choose Medium or Large LeLM models and matching Flow and VAE components.
+- Customize duration, seed, sampling, CFG and Flow generation settings.
+- Use CPU or Qualcomm Hexagon NPU.
+
 ### More
 
 - Background generation and a built-in track library.
 - Download or import GGUF models and manage them on your device.
 - English and Russian interface.
+- Model weights are not included; download them through the app or import
+  compatible GGUF files.
 
 ## Performance and compatibility
 
@@ -52,23 +61,6 @@ Tested on **Snapdragon 8 Gen 3**, **Snapdragon 8 Gen 5**,
 Requires Android 9 or later and an arm64 device. Models can require several
 gigabytes of storage and substantial memory; performance depends on the
 device and selected model.
-
-## Models
-
-### LeVo 2
-
-An additional CPU-based workflow is available under **Models → LeVo 2**:
-Medium/Large GGUF selection, LeLM + Flow + VAE downloads or imports,
-lyrics or instrumental generation, background processing, and WAV output
-to the shared library. See [LeVo 2 setup](docs/LEVO2.md).
-
-LeVo's upstream license restricts its engine and models to academic,
-research and educational use; commercial and production use are prohibited.
-
-Models are not included in this repository. Download them through the app
-or import compatible GGUF files. ACE-Step and YuE2 use separate model
-components; use the matching VAE for each family. Check the model's license
-before distributing its weights.
 
 ## Building
 
@@ -87,3 +79,22 @@ checkouts. Third-party licenses are included alongside their components.
 
 The release configuration uses a debug signing key for local installation;
 configure your own release signing key before distributing an APK.
+
+## Model licenses and attribution
+
+Model weights have their own licenses, separate from this application and its
+third-party code. Check the terms for the exact model and components you use,
+especially before commercial use or redistribution.
+
+- **ACE-Step 1.5:** The [official model card](https://huggingface.co/ACE-Step/Ace-Step1.5)
+  lists the model license as MIT.
+- **YuE2:** [YuE2-3B and VAE weights](https://huggingface.co/m-a-p/YuE2-3B/blob/main/LICENSE)
+  are licensed under CC BY-NC 4.0. The authors also describe an
+  [additional permission for individual creators](https://github.com/multimodal-art-projection/YuE/blob/main/MODEL_LICENSE),
+  subject to its conditions.
+- **LeVo 2:** [SongGeneration license](https://github.com/levo-demo/LeVo/blob/main/LICENSE)
+  permits academic, research and educational use; commercial and production
+  use are prohibited.
+
+PortableStudio AI is an independent project and is not affiliated with the
+teams behind these models.
