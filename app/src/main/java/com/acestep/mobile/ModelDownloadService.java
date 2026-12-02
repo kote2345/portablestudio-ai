@@ -1,0 +1,96 @@
+package com.acestep.mobile;
+
+import android.app.*;
+import android.content.*;
+import android.net.wifi.WifiManager;
+import android.os.*;
+import java.io.File;
+import java.util.concurrent.*;
+
+/** One resumable model download, independent of Activity lifetime. */
+public final class ModelDownloadService extends Service {
+    static final String UPDATE="com.acestep.mobile.DOWNLOAD_UPDATE";
+    private static final String CHANNEL="model_downloads";
+    private static final int NOTIFICATION=1701;
+    private static volatile boolean active;
+    private static volatile String currentName="", currentProgress="";
+    private final ExecutorService executor=Executors.newSingleThreadExecutor();
+    private PowerManager.WakeLock wake;
+    private WifiManager.WifiLock wifi;
+
+    static boolean isActive(){ return active; }
+    static String name(){ return currentName; }
+    static String progress(){ return currentProgress; }
+
+    static void start(Context context,Models.Item item,boolean yue) {
+        Intent intent=new Intent(context,ModelDownloadService.class)
+            .putExtra("name",item.name).putExtra("size",item.size).putExtra("sha",item.sha).putExtra("yue",yue);
+        if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent);else context.startService(intent);
+    }
+    @Override public void onCreate(){
+        super.onCreate();
+        NotificationManager manager=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+        manager.createNotificationChannel(new NotificationChannel(CHANNEL,UiText.pick(this,"Загрузка моделей","Model downloads"),NotificationManager.IMPORTANCE_LOW));
+    }
+    private Notification notification(String name,String progress,boolean ongoing) {
+        Intent open=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent tap=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder b=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle(name).setContentText(progress).setContentIntent(tap).setOnlyAlertOnce(true).setOngoing(ongoing);
+        java.util.regex.Matcher m=java.util.regex.Pattern.compile("(\\d{1,3})%").matcher(progress);
+        if(ongoing){if(m.find())b.setProgress(100,Math.min(100,Integer.parseInt(m.group(1))),false);else b.setProgress(0,0,true);}
+        return b.build();
+    }
+    private void report(String status,boolean done,String error) {
+        currentProgress=status;
+        ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION,notification(currentName,status,!done));
+        Intent update=new Intent(UPDATE).setPackage(getPackageName()).putExtra("name",currentName)
+            .putExtra("progress",status).putExtra("done",done).putExtra("error",error);
+        sendBroadcast(update);
+    }
+    @Override public int onStartCommand(Intent intent,int flags,int startId) {
+        if(intent==null){stopSelf(startId);return START_NOT_STICKY;}
+        String name=intent.getStringExtra("name"),sha=intent.getStringExtra("sha");
+        long size=intent.getLongExtra("size",0);boolean yue=intent.getBooleanExtra("yue",false);
+        if(name==null || name.contains("/") || name.contains("\\") || sha==null || !sha.matches("[0-9a-f]{64}") || size<=0){
+            stopSelf(startId);return START_NOT_STICKY;
+        }
+        if(active)return START_REDELIVER_INTENT;
+        active=true;currentName=name;currentProgress=UiText.pick(this,"Подготовка…","Preparing…");
+        startForeground(NOTIFICATION,notification(name,currentProgress,true));
+        PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
+        wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"PortableStudio:model-download");wake.acquire(6*60*60*1000L);
+        WifiManager wm=(WifiManager)getApplicationContext().getSystemService(WIFI_SERVICE);
+        if(wm!=null)try{wifi=wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF,"PortableStudio:model-download");wifi.acquire();}
+        catch(RuntimeException ignored){wifi=null;}
+        executor.execute(()->{
+            String error=null;
+            try {
+                File dir=new File(StoragePaths.root(),"models");
+                if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("Cannot create models directory");
+                for(int attempt=0;;attempt++){
+                    try {
+                        Models.download(dir,new Models.Item[]{new Models.Item(name,size,sha)},s->report(s,false,null),yue);
+                        break;
+                    } catch(java.io.IOException e) {
+                        if(attempt>=3)throw e;
+                        report(UiText.pick(this,"Соединение прервано. Повтор…","Connection interrupted. Retrying…"),false,null);
+                        Thread.sleep((attempt+1)*3000L);
+                    }
+                }
+            }catch(Exception e){error=e.toString();}
+            finally {
+                if(wifi!=null && wifi.isHeld())wifi.release();
+                if(wake!=null && wake.isHeld())wake.release();
+            }
+            active=false;
+            String result=error==null?UiText.pick(this,"Загрузка завершена","Download complete"):
+                UiText.pick(this,"Ошибка загрузки: ","Download failed: ")+error;
+            report(result,true,error);
+            stopForeground(false);stopSelf(startId);
+        });
+        return START_REDELIVER_INTENT;
+    }
+    @Override public IBinder onBind(Intent intent){return null;}
+    @Override public void onDestroy(){executor.shutdown();super.onDestroy();}
+}

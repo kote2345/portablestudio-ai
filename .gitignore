@@ -1,0 +1,15 @@
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+*.gguf
+*.safetensors
+*.keystore
+*.jks
+*.apk
+*.log
+**/.cxx/
+**/build/

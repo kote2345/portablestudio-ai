@@ -1,0 +1,240 @@
+diff --git a/src/backend.h b/src/backend.h
+index a68e108..0e35844 100644
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -18,6 +18,23 @@ struct BackendPair {
+     bool           has_gpu;
+ };
+ 
++static bool backend_cpu_fast_attention(void) {
++    const char * value = std::getenv("ACE_CPU_FAST_ATTENTION");
++    return value && std::atoi(value) != 0;
++}
++static bool backend_uses_flash_attn(const BackendPair & bp) {
++    if (!bp.has_gpu) return backend_cpu_fast_attention();
++    const char * name = bp.backend ? ggml_backend_name(bp.backend) : "";
++    return !(name && strstr(name, "ulkan")) || std::getenv("ACE_VULKAN_FLASH_ATTENTION");
++}
++static BackendPair backend_for_encoder(const BackendPair & bp, bool * use_fa) {
++    bool vulkan = bp.has_gpu && bp.backend && strstr(ggml_backend_name(bp.backend), "ulkan");
++    if (use_fa) *use_fa = vulkan ? false : (bp.has_gpu || backend_cpu_fast_attention());
++    BackendPair result = bp;
++    if (vulkan) result.backend = bp.cpu_backend;
++    return result;
++}
++
+ // Cached backend state (shared across all modules in the same binary)
+ static BackendPair g_backend_cache = {};
+ static int         g_backend_refs  = 0;
+@@ -26,6 +43,13 @@ static int         g_backend_refs  = 0;
+ // Used for GGML CPU thread count: GEMM shares SIMD units across hyperthreads,
+ // so one thread per physical core is optimal.
+ static int backend_cpu_n_threads(void) {
++#ifdef ACE_ANDROID
++    const char * configured = getenv("ACESTEP_ANDROID_THREADS");
++    if (configured) {
++        int requested = atoi(configured);
++        if (requested > 0 && requested <= 256) return requested;
++    }
++#endif
+     int n = (int) std::thread::hardware_concurrency() / 2;
+     return n > 0 ? n : 1;
+ }
+diff --git a/src/cond-enc.h b/src/cond-enc.h
+index 8fd28f7..a1ddfe8 100644
+--- a/src/cond-enc.h
++++ b/src/cond-enc.h
+@@ -86,10 +86,12 @@ struct CondGGML {
+ static bool cond_ggml_load(CondGGML * m, const char * gguf_path) {
+     // Backend init
+     BackendPair bp    = backend_init("CondEncoder");
+-    m->backend        = bp.backend;
+-    m->cpu_backend    = bp.cpu_backend;
+-    m->sched          = backend_sched_new(bp, 8192);
+-    m->use_flash_attn = bp.has_gpu;
++    bool enc_use_fa = false;
++    BackendPair enc_bp = backend_for_encoder(bp, &enc_use_fa);
++    m->backend        = enc_bp.backend;
++    m->cpu_backend    = enc_bp.cpu_backend;
++    m->sched          = backend_sched_new(enc_bp, 8192);
++    m->use_flash_attn = enc_use_fa;
+     m->clamp_fp16     = false;
+ 
+     m->lyric_cfg  = qwen3_lyric_config();
+diff --git a/src/dit-graph.h b/src/dit-graph.h
+index 39c1db9..b6c4698 100644
+--- a/src/dit-graph.h
++++ b/src/dit-graph.h
+@@ -215,7 +215,7 @@ static struct ggml_tensor * dit_ggml_build_self_attn(
+ 
+     // K/V come in F32 from mul_mat (no KV cache here). Cast to F16 before FA,
+     // mirroring llama.cpp build_attn_mha for graphs without a KV cache.
+-    if (m->use_flash_attn) {
++    if (m->use_flash_attn && !backend_cpu_fast_attention()) {
+         if (k->type == GGML_TYPE_F32) {
+             k = ggml_cast(ctx, k, GGML_TYPE_F16);
+         }
+@@ -226,7 +226,7 @@ static struct ggml_tensor * dit_ggml_build_self_attn(
+ 
+     struct ggml_tensor * attn = m->use_flash_attn ? ggml_flash_attn_ext(ctx, q, k, v, mask, scale, 0.0f, 0.0f) :
+                                                     dit_attn_f32(ctx, q, k, v, mask, scale);
+-    if (m->use_flash_attn) {
++    if (m->use_flash_attn && !backend_cpu_fast_attention()) {
+         ggml_prec_set_acc(attn, GGML_PREC_F32);
+     }
+ 
+diff --git a/src/dit.h b/src/dit.h
+index 54f7f8f..ff5b661 100644
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -263,7 +263,7 @@ static bool dit_ggml_load(DiTGGML *    m,
+     m->backend        = bp.backend;
+     m->cpu_backend    = bp.cpu_backend;
+     m->sched          = backend_sched_new(bp, 8192);
+-    m->use_flash_attn = bp.has_gpu;
++    m->use_flash_attn = backend_uses_flash_attn(bp);
+ 
+     GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+diff --git a/src/fsq-detok.h b/src/fsq-detok.h
+index b3b5b40..19bf056 100644
+--- a/src/fsq-detok.h
++++ b/src/fsq-detok.h
+@@ -72,7 +72,7 @@ static bool detok_ggml_load(DetokGGML * m, const char * gguf_path) {
+     BackendPair bp    = backend_init("Detokenizer");
+     m->backend        = bp.backend;
+     m->cpu_backend    = bp.cpu_backend;
+-    m->use_flash_attn = bp.has_gpu;
++    m->use_flash_attn = backend_uses_flash_attn(bp);
+ 
+     GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+diff --git a/src/fsq-tok.h b/src/fsq-tok.h
+index 8f6e616..6fae06b 100644
+--- a/src/fsq-tok.h
++++ b/src/fsq-tok.h
+@@ -67,7 +67,7 @@ static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
+     BackendPair bp    = backend_init("Tokenizer");
+     m->backend        = bp.backend;
+     m->cpu_backend    = bp.cpu_backend;
+-    m->use_flash_attn = bp.has_gpu;
++    m->use_flash_attn = backend_uses_flash_attn(bp);
+ 
+     // Same Qwen3 config as detokenizer (2 layers, H=2048)
+     m->cfg.n_layers          = 2;
+diff --git a/src/qwen3-enc.h b/src/qwen3-enc.h
+index 4a2694e..1f3129d 100644
+--- a/src/qwen3-enc.h
++++ b/src/qwen3-enc.h
+@@ -183,7 +183,7 @@ static struct ggml_tensor * qwen3_build_self_attn(struct ggml_context * ctx,
+ 
+     // K/V come in F32 from mul_mat (encoder, no KV cache). Cast to F16 before FA,
+     // mirroring llama.cpp build_attn_mha for graphs without a KV cache.
+-    if (use_flash_attn) {
++    if (use_flash_attn && !backend_cpu_fast_attention()) {
+         if (k->type == GGML_TYPE_F32) {
+             k = ggml_cast(ctx, k, GGML_TYPE_F16);
+         }
+@@ -319,10 +319,12 @@ static void qwen3_load_layer(WeightCtx *         wctx,
+ static bool qwen3_load_text_encoder(Qwen3GGML * m, const char * gguf_path) {
+     // Backend init
+     BackendPair bp    = backend_init("TextEncoder");
+-    m->backend        = bp.backend;
+-    m->cpu_backend    = bp.cpu_backend;
+-    m->sched          = backend_sched_new(bp, 4096);
+-    m->use_flash_attn = bp.has_gpu;
++    bool enc_use_fa = false;
++    BackendPair enc_bp = backend_for_encoder(bp, &enc_use_fa);
++    m->backend        = enc_bp.backend;
++    m->cpu_backend    = enc_bp.cpu_backend;
++    m->sched          = backend_sched_new(enc_bp, 4096);
++    m->use_flash_attn = enc_use_fa;
+ 
+     m->cfg = {
+         /*hidden_size*/ 1024,
+diff --git a/src/qwen3-lm.h b/src/qwen3-lm.h
+index 5c75aa5..41f4e8d 100644
+--- a/src/qwen3-lm.h
++++ b/src/qwen3-lm.h
+@@ -203,7 +203,7 @@ static void qw3lm_init_backend(Qwen3LM * m) {
+     m->backend        = bp.backend;
+     m->cpu_backend    = bp.cpu_backend;
+     m->sched          = backend_sched_new(bp, 8192);
+-    m->use_flash_attn = bp.has_gpu;
++    m->use_flash_attn = backend_uses_flash_attn(bp);
+     m->clamp_fp16     = false;
+ }
+ 
+@@ -464,7 +464,7 @@ static struct ggml_tensor * qw3lm_build_attn(struct ggml_context * ctx,
+     float                scale = 1.0f / sqrtf((float) D);
+     struct ggml_tensor * attn  = use_flash_attn ? ggml_flash_attn_ext(ctx, q, k_full, v_full, mask, scale, 0.0f, 0.0f) :
+                                                   qwen3_attn_f32(ctx, q, k_full, v_full, mask, scale);
+-    if (use_flash_attn) {
++    if (use_flash_attn && !backend_cpu_fast_attention()) {
+         ggml_prec_set_acc(attn, GGML_PREC_F32);
+     }
+ 
+@@ -789,7 +789,7 @@ static void qw3lm_forward_batch(Qwen3LM *   m,
+             struct ggml_tensor * attn_result =
+                 m->use_flash_attn ? ggml_flash_attn_ext(ctx, q4, k_batch, v_batch, attn_mask, scale, 0.0f, 0.0f) :
+                                     qwen3_attn_f32(ctx, q4, k_batch, v_batch, attn_mask, scale);
+-            if (m->use_flash_attn) {
++            if (m->use_flash_attn && !backend_cpu_fast_attention()) {
+                 ggml_prec_set_acc(attn_result, GGML_PREC_F32);
+             }
+ 
+diff --git a/tools/ace-lm.cpp b/tools/ace-lm.cpp
+index 7b2f636..1d06616 100644
+--- a/tools/ace-lm.cpp
++++ b/tools/ace-lm.cpp
+@@ -17,6 +17,9 @@
+ #include <string>
+ #include <vector>
+ 
++#ifdef ACE_ANDROID
++extern bool ace_android_cancel(void *);
++#endif
+ static void usage(const char * prog) {
+     AceLmParams d;
+     ace_lm_default_params(&d);
+@@ -165,7 +168,12 @@ int main(int argc, char ** argv) {
+         reqs[b].seed    = req.seed + b;
+     }
+     std::vector<AceRequest> out(lm_batch_size);
+-    if (ace_lm_generate(ctx, reqs.data(), lm_batch_size, out.data(), dump_logits, dump_tokens, NULL, NULL, mode) != 0) {
++    if (ace_lm_generate(ctx, reqs.data(), lm_batch_size, out.data(), dump_logits, dump_tokens,
++#ifdef ACE_ANDROID
++                        ace_android_cancel, NULL, mode) != 0) {
++#else
++                        NULL, NULL, mode) != 0) {
++#endif
+         ace_lm_free(ctx);
+         store_free(store);
+         return 1;
+diff --git a/tools/ace-synth.cpp b/tools/ace-synth.cpp
+index d965b1f..d493ead 100644
+--- a/tools/ace-synth.cpp
++++ b/tools/ace-synth.cpp
+@@ -20,6 +20,9 @@
+ #include <string>
+ #include <vector>
+ 
++#ifdef ACE_ANDROID
++extern bool ace_android_cancel(void *);
++#endif
+ static void usage(const char * prog) {
+     AceSynthParams d;
+     ace_synth_default_params(&d);
+@@ -301,7 +304,11 @@ int main(int argc, char ** argv) {
+     // audio, latent capture is disabled. The server reuses this runner with
+     // the full feature.
+     const int rc = synth_batch_run(ctx, groups, src_interleaved, src_len, NULL, 0, ref_interleaved, ref_len, NULL, 0,
+-                                   all_audio.data());
++                                   all_audio.data()
++#ifdef ACE_ANDROID
++                                   , NULL, ace_android_cancel, NULL
++#endif
++                                   );
+     if (rc != 0) {
+         fprintf(stderr, "[Ace-Synth] ERROR: batch run failed\n");
+         for (auto & a : all_audio) {

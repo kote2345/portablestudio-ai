@@ -1,0 +1,10 @@
+{
+  "style": "gentle instrumental piano, ambient",
+  "lyrics": "[Instrumental]",
+  "cot": "off",
+  "duration": 2,
+  "steps": 1,
+  "seed": 42,
+  "lm_seed": 42,
+  "output_format": "wav16"
+}
