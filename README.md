@@ -1,5 +1,5 @@
 <h1>
-  <img src="app/src/main/res/drawable-nodpi/portable_icon.png" alt="" width="48" align="center">
+  <img src="app/src/main/res/drawable-nodpi/portable_icon.png" alt="" width="40" align="absmiddle">
   PortableStudio AI
 </h1>
 
