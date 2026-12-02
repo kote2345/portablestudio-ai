@@ -6,10 +6,10 @@
 
 // Range-reduce x to y in [-pi/2, pi/2] and the quadrant sign (-1)^n.
 // Floor/truncate need IEEE bits, so convert qf32 back to sf before them.
-static inline void hvx_vec_sincos_reduce_f32(HVX_Vector x, HVX_Vector * y, HVX_Vector * sign) {
+static inline void hvx_vec_sincos_reduce_f32(HVX_Vector x, HVX_Vector * y, HVX_Vector * sign, int precise) {
     HVX_Vector const_inv_pi  = hvx_vec_splat_f32(0.3183098861837907f);
     HVX_Vector const_half    = hvx_vec_splat_f32(0.5f);
-    HVX_Vector const_pi      = hvx_vec_splat_f32(3.141592653589793f);
+    HVX_Vector const_pi      = hvx_vec_splat_f32(precise ? 3.140625f : 3.141592653589793f);
     HVX_Vector const_one     = hvx_vec_splat_f32(1.0f);
     HVX_Vector const_neg_one = hvx_vec_splat_f32(-1.0f);
     HVX_Vector const_one_i   = Q6_V_vsplat_R(1);
@@ -22,15 +22,21 @@ static inline void hvx_vec_sincos_reduce_f32(HVX_Vector x, HVX_Vector * y, HVX_V
 
     HVX_Vector n_pi = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(n_float, const_pi));
     *y = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(x, n_pi));
+    if (precise) {
+        // Split pi so n*pi's rounding does not dominate the residual.
+        HVX_Vector low = hvx_vec_splat_f32(0.00096765358979323846f);
+        HVX_Vector correction = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(n_float, low));
+        *y = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vsub_VsfVsf(*y, correction));
+    }
 
     HVX_VectorPred is_odd = Q6_Q_vcmp_eq_VwVw(Q6_V_vand_VV(n_int, const_one_i), const_one_i);
     *sign = Q6_V_vmux_QVV(is_odd, const_neg_one, const_one);
 }
 
-static inline void hvx_vec_sincos_f32(HVX_Vector x, HVX_Vector * vcos, HVX_Vector * vsin) {
+static inline void hvx_vec_sincos_impl_f32(HVX_Vector x, HVX_Vector * vcos, HVX_Vector * vsin, int precise) {
     HVX_Vector y;
     HVX_Vector sign;
-    hvx_vec_sincos_reduce_f32(x, &y, &sign);
+    hvx_vec_sincos_reduce_f32(x, &y, &sign, precise);
 
     HVX_Vector z = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(y, y));
 
@@ -61,6 +67,11 @@ static inline void hvx_vec_sincos_f32(HVX_Vector x, HVX_Vector * vcos, HVX_Vecto
     *vsin = Q6_Vsf_equals_Vqf32(Q6_Vqf32_vmpy_VsfVsf(sin_y, sign));
 }
 
+// Preserve RoPE and cosine arithmetic; only the standalone SIN opts in.
+static inline void hvx_vec_sincos_f32(HVX_Vector x, HVX_Vector * vcos, HVX_Vector * vsin) {
+    hvx_vec_sincos_impl_f32(x, vcos, vsin, 0);
+}
+
 static inline HVX_Vector hvx_vec_cos_f32(HVX_Vector x) {
     HVX_Vector vcos;
     HVX_Vector vsin;
@@ -71,7 +82,7 @@ static inline HVX_Vector hvx_vec_cos_f32(HVX_Vector x) {
 static inline HVX_Vector hvx_vec_sin_f32(HVX_Vector x) {
     HVX_Vector vcos;
     HVX_Vector vsin;
-    hvx_vec_sincos_f32(x, &vcos, &vsin);
+    hvx_vec_sincos_impl_f32(x, &vcos, &vsin, 1);
     return vsin;
 }
 
