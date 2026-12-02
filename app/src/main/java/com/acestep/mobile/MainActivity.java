@@ -399,6 +399,27 @@ public class MainActivity extends Activity {
             return true;
         }catch(Exception e){showError("Ошибка загрузки",e.toString());return false;}
     }
+    void bindNpuThreads(Spinner backend,Spinner threads,int npuPosition) {
+        final int[] previous={threads.getSelectedItemPosition()};
+        final boolean[] wasNpu={false};
+        backend.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
+                boolean npu=position==npuPosition;
+                if(npu && !wasNpu[0]){previous[0]=threads.getSelectedItemPosition();threads.setSelection(3);}
+                else if(!npu && wasNpu[0])threads.setSelection(previous[0]);
+                wasNpu[0]=npu;
+                threads.setEnabled(!npu);
+                threads.setAlpha(npu?0.5f:1f);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
+        threads.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
+                if(backend.getSelectedItemPosition()==npuPosition && position!=3)threads.setSelection(3);
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
+    }
     private void setFamily(boolean yue) {
         if (busy) {
             Toast.makeText(this, UiText.pick(this,"Дождитесь завершения текущей задачи","Wait for the current task to finish"),Toast.LENGTH_LONG).show();
@@ -691,7 +712,7 @@ public class MainActivity extends Activity {
         final Models.Item backbone=yueSelected[0],vae=yueSelected[1];
         final String cot=(String)yueCot.getSelectedItem(), device=yueBackend.getSelectedItemPosition()==2?"HTP0":yueBackend.getSelectedItemPosition()==1?"Vulkan0":"CPU";
         // With bounded DSP polling, extra CPU workers slow down NPU decoding.
-        final int cpuThreads="HTP0".equals(device)?Math.min(4,yueThreads.getSelectedItemPosition()+1):yueThreads.getSelectedItemPosition()+1;
+        final int cpuThreads="HTP0".equals(device)?4:yueThreads.getSelectedItemPosition()+1;
         final String lora=selectedLora(true);
         final org.json.JSONArray loraStack;
         try{
@@ -973,7 +994,7 @@ public class MainActivity extends Activity {
         yueBackend=new Spinner(this);ArrayAdapter<String> yb=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,backendOptions());
         yb.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);yueBackend.setAdapter(yb);
         generationField(yg,"Вычислительный бэкенд","Compute backend",yueBackend);
-        int yueCores=Math.max(1,Runtime.getRuntime().availableProcessors());
+        int yueCores=Math.max(4,Runtime.getRuntime().availableProcessors());
         String[] yueThreadOptions=new String[yueCores];
         for(int i=0;i<yueCores;i++)yueThreadOptions[i]=(i+1)+" "+UiText.pick(this,"потоков","threads");
         yueThreads=new Spinner(this);ArrayAdapter<String> yt=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,yueThreadOptions);
@@ -1022,6 +1043,7 @@ public class MainActivity extends Activity {
         yueLmSeed.setText(ys.getString("lm_seed","-1"));yueCfg.setText(ys.getString("cfg_scale","-1"));yueAbc.setText(ys.getString("abc",""));
         yueCot.setSelection(Math.max(0,Math.min(2,ys.getInt("cot",0))));yueBackend.setSelection(Math.max(0,Math.min(2,ys.getInt("backend",0))));
         yueThreads.setSelection(Math.max(0,Math.min(yueCores-1,ys.getInt("threads",yueCores)-1)));
+        bindNpuThreads(yueBackend,yueThreads,2);
         gap(yg,GENERATION_SECTION_GAP_DP);
         yg.addView(button(UiText.pick(this,"Сброс по умолчанию","Reset to defaults"),false,v->{
             yueDuration.setText("30");yueSteps.setText("3");yueSeed.setText("-1");yueLmSeed.setText("-1");yueCfg.setText("-1");yueAbc.setText("");yueCot.setSelection(0);
@@ -1157,7 +1179,7 @@ public class MainActivity extends Activity {
         generationField(create,"Длительность (сек)","Duration (seconds)",duration);
         create.addView(generationLabel("Потоки CPU","CPU threads")); gap(create, 8);
         threadSelector = new Spinner(this);
-        int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
+        int cores = Math.max(4, Runtime.getRuntime().availableProcessors());
         String[] threadOptions = new String[cores];
         for (int i = 0; i < cores; i++) threadOptions[i] = (i+1)+" "+UiText.pick(this,"потоков","threads");
         ArrayAdapter<String> threadsAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, threadOptions);
@@ -1298,6 +1320,7 @@ public class MainActivity extends Activity {
         int savedThreads=settings.getInt("threads",0);
         threadSelector.setSelection(savedThreads<=0 ? cores-1 : Math.min(cores-1,savedThreads-1));
         backendSelector.setSelection(Math.max(0, Math.min(2, settings.getInt("backend", 0))));
+        bindNpuThreads(backendSelector,threadSelector,2);
         create.addView(button("✦  Сгенерировать", true, v -> generate()));
         gap(create, GENERATION_SECTION_GAP_DP);
         create.addView(button("■  Остановить генерацию", false, v -> {
@@ -1981,7 +2004,7 @@ public class MainActivity extends Activity {
         int threads = threadSelector.getSelectedItemPosition()+1;
         final String device = backendSelector.getSelectedItemPosition() == 2 ? "HTP0" :
             backendSelector.getSelectedItemPosition() == 1 ? "Vulkan0" : "CPU";
-        final int selectedThreads = "HTP0".equals(device) ? Math.min(4,threads) : threads;
+        final int selectedThreads = "HTP0".equals(device) ? 4 : threads;
         final int gpuFlags = (vkAsync.isChecked() ? 1 : 0) | (vkFusion.isChecked() ? 2 : 0)
             | (vkDot.isChecked() ? 4 : 0) | (vkFlash.isChecked() ? 8 : 0) | (vkCfg.isChecked() ? 16 : 0);
         final int nodes, chunk, overlap;

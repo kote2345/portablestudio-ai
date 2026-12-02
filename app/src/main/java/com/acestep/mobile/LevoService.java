@@ -133,7 +133,7 @@ public final class LevoService extends Service {
                     if(cancelled)throw new IOException("Cancelled");
                     boolean npu=intent.getBooleanExtra("npu",false);
                     int threads=intent.getIntExtra("cpu_threads",1);
-                    if(npu)threads=Math.min(4,threads);
+                    if(npu)threads=4;
                     String npuPath=npu?prepareNpuLibraries():"";
                     generating=true;
                     String error=LevoEngine.run(new File(models(),names[0]).getPath(),new File(models(),names[1]).getPath(),
