@@ -3,6 +3,15 @@
 Generate music locally on your Android device with **ACE-Step 1.5**, including
 the **XL** family, and **YuE2**. No generation server or account is required.
 
+## Screenshots
+
+<p align="center">
+  <img src="1.jpg" alt="PortableStudio AI screenshot 1" width="23%">
+  <img src="2.jpg" alt="PortableStudio AI screenshot 2" width="23%">
+  <img src="3.jpg" alt="PortableStudio AI screenshot 3" width="23%">
+  <img src="4.jpg" alt="PortableStudio AI screenshot 4" width="23%">
+</p>
+
 ## Features
 
 ### ACE-Step 1.5
