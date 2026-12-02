@@ -82,9 +82,18 @@ public class MainActivity extends Activity {
     private boolean yueFamily;
     private boolean levoFamily;
     private LevoPage levoPage;
+    private static volatile String sessionTracks = "[]";
+    private static volatile boolean awaitingLevoResult;
+    void levoStarted(){awaitingLevoResult=true;}
+    private void clearSessionTracks(){
+        sessionTracks="[]";
+        awaitingLevoResult=false;
+        updateLastPlayer();
+    }
     void levoFinished(String path){
-        String previous=getSharedPreferences("tracks",MODE_PRIVATE).getString("last","");
-        if(path.equals(previous))return;
+        if(!awaitingLevoResult)return;
+        awaitingLevoResult=false;
+        sessionTracks=new org.json.JSONArray().put(path).toString();
         getSharedPreferences("tracks",MODE_PRIVATE).edit().putString("last",path)
             .putString("last_batch",new org.json.JSONArray().put(path).toString()).apply();
         updateLastPlayer();
@@ -396,6 +405,7 @@ public class MainActivity extends Activity {
             return;
         }
         if(yueFamily==yue && !levoFamily)return;
+        clearSessionTracks();
         saveSettings();
         getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_yue2",yue).putBoolean("family_levo2",false).apply();
         recreate();
@@ -443,6 +453,9 @@ public class MainActivity extends Activity {
         }
         String family=meta.optString("family","");
         String model=meta.optString("model","");
+        boolean targetLevo=family.equalsIgnoreCase("LeVo 2");
+        boolean targetYue=family.equalsIgnoreCase("YuE2") || model.toLowerCase(Locale.ROOT).startsWith("yue2-");
+        if(targetLevo!=levoFamily || (!targetLevo && (levoFamily || targetYue!=yueFamily)))clearSessionTracks();
         if(family.equalsIgnoreCase("LeVo 2")){
             levoFamily=true;getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_levo2",true).apply();
             if(levoPage!=null)levoPage.restore(meta);
@@ -774,6 +787,7 @@ public class MainActivity extends Activity {
                     results.put(song.getAbsolutePath());
                 }
                 getSharedPreferences("tracks",MODE_PRIVATE).edit().putString("last",results.getString(0)).putString("last_batch",results.toString()).apply();
+                sessionTracks=results.toString();
                 runOnUiThread(()->{yueConsole.setText(YueEngine.logTail());yueRunning=false;yueGenerationBar.setVisibility(View.GONE);yueProgressHandler.removeCallbacks(yueProgress);
                     yueTime.setText(UiText.pick(this,"Общее время: ","Total time: ")+formatTime((android.os.SystemClock.elapsedRealtime()-started)/1000));
                     yueStatus.setText(UiText.pick(this,"Песня готова","Song ready"));busy=false;generationStart=0;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -905,6 +919,8 @@ public class MainActivity extends Activity {
         TextView yueButton = button("YuE2",yueFamily && !levoFamily,v -> setFamily(true));
         TextView levoButton=button("LeVo 2",levoFamily,v -> {
             if(busy || GenerationService.active)return;
+            if(levoFamily)return;
+            clearSessionTracks();
             saveSettings();if(levoPage!=null)levoPage.save();
             getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_levo2",true).apply();
             recreate();
@@ -2122,6 +2138,7 @@ public class MainActivity extends Activity {
                     results.put(song.getAbsolutePath());
                 }
                 getSharedPreferences("tracks",MODE_PRIVATE).edit().putString("last",results.getString(0)).putString("last_batch",results.toString()).apply();
+                sessionTracks=results.toString();
                 long totalSeconds = (android.os.SystemClock.elapsedRealtime() - generationStart) / 1000;
                 runOnUiThread(() -> { stopNativeProgress(); progressHandler.removeCallbacks(totalTick); getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); busy = false; generationStart = 0; generationStatus.setText("Трек готов"); generationTime.setText("Время генерации песни: " + formatTime(totalSeconds)); updateModels(); Toast.makeText(this, "Трек готов за " + formatTime(totalSeconds), Toast.LENGTH_LONG).show(); });
             } catch (Throwable e) {
@@ -2144,12 +2161,8 @@ public class MainActivity extends Activity {
         for(WavePlayer p:batchPlayers)p.release();
         batchPlayers.clear();lastTracks.removeAllViews();
         org.json.JSONArray paths;
-        try{paths=new org.json.JSONArray(getSharedPreferences("tracks",MODE_PRIVATE).getString("last_batch","[]"));}
+        try{paths=new org.json.JSONArray(sessionTracks);}
         catch(Exception e){paths=new org.json.JSONArray();}
-        if(paths.length()==0){
-            String last=getSharedPreferences("tracks",MODE_PRIVATE).getString("last","");
-            if(!last.isEmpty())paths.put(last);
-        }
         for(int i=0;i<paths.length();i++){
             final File file=new File(paths.optString(i));
             if(!file.isFile())continue;

@@ -325,7 +325,7 @@ final class LevoPage extends ContextWrapper {
                 if(new File(LevoService.models(),name).length()!=item.getLong("size"))throw new Exception("Download or import "+name);
                 job.putExtra(keys[k],name);
             }
-            save();startForegroundService(job);
+            save();host.levoStarted();startForegroundService(job);
         }catch(Exception e){message(e.toString());}
     }
     void save(){
