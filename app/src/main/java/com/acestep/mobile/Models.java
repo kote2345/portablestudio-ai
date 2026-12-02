@@ -91,6 +91,9 @@ final class Models {
         download(dir, items, progress, false);
     }
     static void download(File dir, Item[] items, Progress progress, boolean yue) throws Exception {
+        download(dir,items,progress,yue?"YuE2":"ACE");
+    }
+    static void download(File dir, Item[] items, Progress progress, String family) throws Exception {
         for (Item item : items) {
             File destination = new File(dir, item.name);
             if (destination.exists()) {
@@ -103,7 +106,9 @@ final class Models {
             if (offset > item.size) { if (!part.delete()) throw new Exception("Не удалось удалить неполный файл"); offset = 0; }
             if (dir.getUsableSpace() < item.size - offset + 32L * 1024 * 1024) throw new Exception("Недостаточно свободного места");
             if (offset < item.size) {
-                URL url = new URL("https://huggingface.co/Serveurperso/" + (yue ? "YuE2-GGUF" : "ACE-Step-1.5-GGUF") + "/resolve/main/" + item.name);
+                String base=family.equals("LeVo")?"https://huggingface.co/ckadirt/LeVo2-GGUF/resolve/"+LevoService.REV+"/":
+                    "https://huggingface.co/Serveurperso/"+(family.equals("YuE2")?"YuE2-GGUF":"ACE-Step-1.5-GGUF")+"/resolve/main/";
+                URL url = new URL(base + item.name);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 conn.setConnectTimeout(30000); conn.setReadTimeout(60000);
                 if (offset > 0) conn.setRequestProperty("Range", "bytes=" + offset + "-");

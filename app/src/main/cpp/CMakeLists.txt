@@ -1,5 +1,39 @@
 cmake_minimum_required(VERSION 3.22)
 project(acestep_android LANGUAGES C CXX)
+include(ExternalProject)
+set(LEVO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../vendor/LeVo2.cpp")
+set(LEVO_BUILD "${CMAKE_CURRENT_BINARY_DIR}/levo-isolated")
+set(LEVO_HEX_OPTIONS -DGGML_HEXAGON=OFF)
+set(LEVO_HEX_ARCHIVE)
+if(ACESTEP_HEXAGON)
+    set(LEVO_HEX_OPTIONS -DGGML_HEXAGON=ON "-DHEXAGON_SDK_ROOT=${HEXAGON_SDK_ROOT}" -DPREBUILT_LIB_DIR=android
+        -DGGML_HEXAGON_HTP_ARCHS=v81)
+    set(LEVO_HEX_ARCHIVE "${LEVO_BUILD}/ggml/src/ggml-hexagon/libggml-hexagon.a")
+endif()
+ExternalProject_Add(levo-isolated
+    SOURCE_DIR "${LEVO_ROOT}" BINARY_DIR "${LEVO_BUILD}"
+    BUILD_ALWAYS ON
+    CMAKE_ARGS "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+        "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+        -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28
+        -DANDROID_STL=c++_shared -DCMAKE_BUILD_TYPE=Release
+        -DBUILD_SHARED_LIBS=OFF -DLEVO_BUILD_TESTS=OFF -DGGML_NATIVE=OFF
+        -DGGML_OPENMP=OFF -DGGML_BACKEND_DL=OFF
+        ${LEVO_HEX_OPTIONS}
+    BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target levo-core --parallel 8
+    INSTALL_COMMAND ""
+    BUILD_BYPRODUCTS "${LEVO_BUILD}/lib/liblevo-core.a"
+        "${LEVO_BUILD}/ggml/src/libggml-levo2.a" "${LEVO_BUILD}/ggml/src/libggml-base-levo2.a"
+        "${LEVO_BUILD}/ggml/src/libggml-cpu.a" ${LEVO_HEX_ARCHIVE})
+add_library(levoengine SHARED levo-bridge.cpp)
+add_dependencies(levoengine levo-isolated)
+target_include_directories(levoengine PRIVATE "${LEVO_ROOT}/include")
+target_link_libraries(levoengine PRIVATE
+    "${LEVO_BUILD}/lib/liblevo-core.a" "${LEVO_BUILD}/ggml/src/libggml-levo2.a"
+    ${LEVO_HEX_ARCHIVE}
+    "${LEVO_BUILD}/ggml/src/libggml-cpu.a" "${LEVO_BUILD}/ggml/src/libggml-base-levo2.a"
+    log dl)
+target_link_options(levoengine PRIVATE -Wl,--exclude-libs,ALL -Wl,-Bsymbolic)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 if(WIN32 OR CMAKE_HOST_WIN32)
@@ -93,6 +127,7 @@ if(ACESTEP_HEXAGON)
     target_compile_definitions(acestep PRIVATE ACESTEP_HEXAGON)
     target_link_libraries(acestep PRIVATE ggml-hexagon)
 endif()
+
 if(ACESTEP_HEXAGON)
     add_executable(hexagon-probe hexagon-probe.cpp)
     target_include_directories(hexagon-probe PRIVATE "${UPSTREAM}/ggml/include")

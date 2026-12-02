@@ -23,8 +23,11 @@ public final class ModelDownloadService extends Service {
     static String progress(){ return currentProgress; }
 
     static void start(Context context,Models.Item item,boolean yue) {
+        start(context,item,yue?"YuE2":"ACE");
+    }
+    static void start(Context context,Models.Item item,String family) {
         Intent intent=new Intent(context,ModelDownloadService.class)
-            .putExtra("name",item.name).putExtra("size",item.size).putExtra("sha",item.sha).putExtra("yue",yue);
+            .putExtra("name",item.name).putExtra("size",item.size).putExtra("sha",item.sha).putExtra("family",family);
         if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent);else context.startService(intent);
     }
     @Override public void onCreate(){
@@ -51,7 +54,9 @@ public final class ModelDownloadService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         if(intent==null){stopSelf(startId);return START_NOT_STICKY;}
         String name=intent.getStringExtra("name"),sha=intent.getStringExtra("sha");
-        long size=intent.getLongExtra("size",0);boolean yue=intent.getBooleanExtra("yue",false);
+        long size=intent.getLongExtra("size",0);String family=intent.getStringExtra("family");
+        if(family==null)family=intent.getBooleanExtra("yue",false)?"YuE2":"ACE";
+        final String selectedFamily=family;
         if(name==null || name.contains("/") || name.contains("\\") || sha==null || !sha.matches("[0-9a-f]{64}") || size<=0){
             stopSelf(startId);return START_NOT_STICKY;
         }
@@ -70,7 +75,7 @@ public final class ModelDownloadService extends Service {
                 if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("Cannot create models directory");
                 for(int attempt=0;;attempt++){
                     try {
-                        Models.download(dir,new Models.Item[]{new Models.Item(name,size,sha)},s->report(s,false,null),yue);
+                        Models.download(dir,new Models.Item[]{new Models.Item(name,size,sha)},s->report(s,false,null),selectedFamily);
                         break;
                     } catch(java.io.IOException e) {
                         if(attempt>=3)throw e;

@@ -2,7 +2,17 @@ plugins {
     id("com.android.application")
 }
 
+val levoNotices = tasks.register<Sync>("prepareLevoNotices") {
+    from(rootProject.file("vendor/LeVo2.cpp")) {
+        include("LICENSE", "THIRD_PARTY_NOTICES.md",
+            "third_party/llama-unicode/LICENSE", "third_party/utf8proc/LICENSE.md")
+        into("licenses/levo2")
+    }
+    into(layout.buildDirectory.dir("generated/levoAssets"))
+}
+
 android {
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/levoAssets"))
     namespace = "com.acestep.mobile"
     compileSdk = 35
     defaultConfig {
@@ -34,3 +44,5 @@ android {
         }
     }
 }
+
+tasks.named("preBuild").configure { dependsOn(levoNotices) }

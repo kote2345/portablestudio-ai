@@ -55,6 +55,16 @@ device and selected model.
 
 ## Models
 
+### LeVo 2
+
+An additional CPU-based workflow is available under **Models → LeVo 2**:
+Medium/Large GGUF selection, LeLM + Flow + VAE downloads or imports,
+lyrics or instrumental generation, background processing, and WAV output
+to the shared library. See [LeVo 2 setup](docs/LEVO2.md).
+
+LeVo's upstream license restricts its engine and models to academic,
+research and educational use; commercial and production use are prohibited.
+
 Models are not included in this repository. Download them through the app
 or import compatible GGUF files. ACE-Step and YuE2 use separate model
 components; use the matching VAE for each family. Check the model's license

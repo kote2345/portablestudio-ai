@@ -96,7 +96,11 @@ public final class GenerationService extends Service {
         wake.acquire();
         handler.post(tick);
         worker.execute(()->{
-            try{job.run();}
+            try(java.io.RandomAccessFile guard=new java.io.RandomAccessFile(new java.io.File(getFilesDir(),"inference.lock"),"rw");
+                java.nio.channels.FileLock held=guard.getChannel().tryLock()){
+                if(held==null)throw new IllegalStateException("LeVo generation or model preparation is running");
+                job.run();
+            }catch(Exception e){failure=e.toString();}
             finally{handler.post(()->{
                 elapsed=(SystemClock.elapsedRealtime()-started)/1000;
                 active=false;handler.removeCallbacks(tick);

@@ -60,7 +60,7 @@ public class MainActivity extends Activity {
             if(done){
                 if(downloadInfo!=null && name.equals(downloadInfoName) && downloadInfo.getParent() instanceof LinearLayout)
                     refreshModelActions((LinearLayout)downloadInfo.getParent(),new File(modelDir(),name));
-                updateModels();updateYueModels();
+                updateModels();updateYueModels();if(levoPage!=null)levoPage.updateModels();
                 String error=intent.getStringExtra("error");
                 Toast.makeText(MainActivity.this,error==null?UiText.pick(MainActivity.this,"Модель загружена","Model downloaded"):error,Toast.LENGTH_LONG).show();
             }else showDownloadProgress(name,progress);
@@ -80,6 +80,16 @@ public class MainActivity extends Activity {
     private View yueModelsPage, yueGenerationPage;
     private LinearLayout familySelector;
     private boolean yueFamily;
+    private boolean levoFamily;
+    private LevoPage levoPage;
+    void levoFinished(String path){
+        String previous=getSharedPreferences("tracks",MODE_PRIVATE).getString("last","");
+        if(path.equals(previous))return;
+        getSharedPreferences("tracks",MODE_PRIVATE).edit().putString("last",path)
+            .putString("last_batch",new org.json.JSONArray().put(path).toString()).apply();
+        updateLastPlayer();
+        if(activeTab==2 && libraryPage!=null)libraryPage.onShown();
+    }
     private Models.Item[] yueCatalog = new Models.Item[0];
     private final Models.Item[] yueSelected = new Models.Item[2];
     private final TextView[] yueChoiceButtons = new TextView[2];
@@ -199,10 +209,15 @@ public class MainActivity extends Activity {
         if(tab!=1)for(WavePlayer p:batchPlayers)p.release();
         getSharedPreferences("ui", MODE_PRIVATE).edit().putInt("tab", tab).apply();
         if (familySelector != null) familySelector.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
-        if (modelsPage != null) modelsPage.setVisibility(tab == 0 && !yueFamily ? View.VISIBLE : View.GONE);
-        if (generationPage != null) generationPage.setVisibility(tab == 1 && !yueFamily ? View.VISIBLE : View.GONE);
-        if (yueModelsPage != null) yueModelsPage.setVisibility(tab == 0 && yueFamily ? View.VISIBLE : View.GONE);
-        if (yueGenerationPage != null) yueGenerationPage.setVisibility(tab == 1 && yueFamily ? View.VISIBLE : View.GONE);
+        if (modelsPage != null) modelsPage.setVisibility(tab == 0 && !yueFamily && !levoFamily ? View.VISIBLE : View.GONE);
+        if (generationPage != null) generationPage.setVisibility(tab == 1 && !yueFamily && !levoFamily ? View.VISIBLE : View.GONE);
+        if (yueModelsPage != null) yueModelsPage.setVisibility(tab == 0 && yueFamily && !levoFamily ? View.VISIBLE : View.GONE);
+        if (yueGenerationPage != null) yueGenerationPage.setVisibility(tab == 1 && yueFamily && !levoFamily ? View.VISIBLE : View.GONE);
+        if(levoPage!=null){
+            levoPage.modelsView.setVisibility(tab==0 && levoFamily?View.VISIBLE:View.GONE);
+            levoPage.generationView.setVisibility(tab==1 && levoFamily?View.VISIBLE:View.GONE);
+            if(levoFamily && (tab==0 || tab==1))levoPage.onShown();
+        }
         if (settingsPage != null) settingsPage.setVisibility(tab == 3 ? View.VISIBLE : View.GONE);
         if (lastTrackView != null) lastTrackView.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
         if (lastExportView != null) lastExportView.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
@@ -234,6 +249,7 @@ public class MainActivity extends Activity {
         super.onResume();
         progressHandler.removeCallbacks(serviceProgress);progressHandler.post(serviceProgress);
         updateLastPlayer();
+        if(levoPage!=null)levoPage.query();
         if (!hasStorageAccess()) {
             if (!storagePromptedThisLaunch) {
                 storagePromptedThisLaunch = true;
@@ -327,6 +343,8 @@ public class MainActivity extends Activity {
         else registerReceiver(downloadReceiver,filter);
         activeTab = getSharedPreferences("ui", MODE_PRIVATE).getInt("tab", 1);
         yueFamily = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("family_yue2", false);
+        levoFamily = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("family_levo2", false);
+        if(getIntent().getBooleanExtra("open_levo",false))levoFamily=true;
         android.content.SharedPreferences yp=getSharedPreferences("yue_models",MODE_PRIVATE);
         for(int i=0;i<2;i++){
             String name=yp.getString("name"+i,""), sha=yp.getString("sha"+i,"");
@@ -349,20 +367,24 @@ public class MainActivity extends Activity {
         if(ModelDownloadService.isActive())showDownloadProgress(ModelDownloadService.name(),ModelDownloadService.progress());
     }
 
-    private int dp(float n) { return (int) (n * getResources().getDisplayMetrics().density + .5f); }
+    int dp(float n) { return (int) (n * getResources().getDisplayMetrics().density + .5f); }
     private void showDownloadProgress(String name,String progress) {
+        if(levoPage!=null)levoPage.showDownloadProgress(name,progress);
         for(int i=0;i<selected.length;i++)if(modelChoices[i]!=null && selected[i]!=null && name.equals(selected[i].name))
             modelChoices[i].setText(name+"\n"+progress);
         for(int i=0;i<yueSelected.length;i++)if(yueChoiceButtons[i]!=null && yueSelected[i]!=null && name.equals(yueSelected[i].name))
             yueChoiceButtons[i].setText(name+"\n"+progress);
     }
     private boolean startModelDownload(Models.Item item,boolean yue,TextView info) {
+        return startModelDownload(item,yue?"YuE2":"ACE",info);
+    }
+    boolean startModelDownload(Models.Item item,String family,TextView info) {
         if(busy || ModelDownloadService.isActive()){
             Toast.makeText(this,UiText.pick(this,"Дождитесь завершения текущей задачи","Wait for the current task to finish"),Toast.LENGTH_LONG).show();return false;
         }
         downloadInfo=info;downloadInfoName=item.name;
         try{
-            ModelDownloadService.start(this,item,yue);
+            ModelDownloadService.start(this,item,family);
             if(android.os.Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},19);
             return true;
@@ -373,9 +395,9 @@ public class MainActivity extends Activity {
             Toast.makeText(this, UiText.pick(this,"Дождитесь завершения текущей задачи","Wait for the current task to finish"),Toast.LENGTH_LONG).show();
             return;
         }
-        if(yueFamily==yue)return;
+        if(yueFamily==yue && !levoFamily)return;
         saveSettings();
-        getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_yue2",yue).apply();
+        getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_yue2",yue).putBoolean("family_levo2",false).apply();
         recreate();
     }
     private void prepareNpuLibraries() throws java.io.IOException {
@@ -421,6 +443,13 @@ public class MainActivity extends Activity {
         }
         String family=meta.optString("family","");
         String model=meta.optString("model","");
+        if(family.equalsIgnoreCase("LeVo 2")){
+            levoFamily=true;getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_levo2",true).apply();
+            if(levoPage!=null)levoPage.restore(meta);
+            selectTab(1);
+            return true;
+        }
+        levoFamily=false;getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_levo2",false).apply();
         boolean yue=family.equalsIgnoreCase("YuE2") || model.toLowerCase(Locale.ROOT).startsWith("yue2-");
         if(family.isEmpty() && meta.length()==0)return false;
         yueFamily=yue;
@@ -786,7 +815,7 @@ public class MainActivity extends Activity {
         GradientDrawable d = new GradientDrawable();
         d.setColor(color); d.setCornerRadius(dp(radius)); return d;
     }
-    private TextView label(String value, int size, int color, boolean bold) {
+    TextView label(String value, int size, int color, boolean bold) {
         TextView v = new TextView(this) {
             @Override public void setText(CharSequence value, TextView.BufferType type) {
                 super.setText(this == generationConsole ? value : UiText.translate(MainActivity.this, value), type);
@@ -796,22 +825,22 @@ public class MainActivity extends Activity {
         if (bold) v.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         return v;
     }
-    private void gap(LinearLayout parent, int height) {
+    void gap(LinearLayout parent, int height) {
         View v = new View(this); parent.addView(v, new LinearLayout.LayoutParams(1, dp(height)));
     }
-    private LinearLayout column() {
+    LinearLayout column() {
         LinearLayout c = new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL); return c;
     }
-    private LinearLayout card() {
+    LinearLayout card() {
         return StudioUi.card(this);
     }
-    private TextView button(String title, boolean primary, View.OnClickListener click) {
+    TextView button(String title, boolean primary, View.OnClickListener click) {
         TextView b = label(title, 15, primary ? Color.WHITE : text, true);
         b.setGravity(Gravity.CENTER); b.setPadding(dp(16), dp(15), dp(16), dp(15));
         b.setBackground(shape(primary ? accent : Color.rgb(43, 41, 58), 14));
         b.setOnClickListener(click); return b;
     }
-    private EditText input(String hint, int lines) {
+    EditText input(String hint, int lines) {
         EditText e = new EditText(this);
         e.setTextColor(text); e.setHintTextColor(muted); e.setTextSize(15);
         e.setGravity(Gravity.TOP); e.setSingleLine(false); e.setMinLines(lines);
@@ -871,11 +900,27 @@ public class MainActivity extends Activity {
         familySelector.addView(label(UiText.pick(this,"СЕМЕЙСТВО МОДЕЛЕЙ","MODEL FAMILY"),12,accent,true));
         gap(familySelector,8);
         LinearLayout familyButtons = new LinearLayout(this);
-        TextView aceButton = button("ACE-Step 1.5",!yueFamily,v -> setFamily(false));
-        TextView yueButton = button("YuE2",yueFamily,v -> setFamily(true));
-        familyButtons.addView(aceButton,new LinearLayout.LayoutParams(0,-2,1));
-        familyButtons.addView(yueButton,new LinearLayout.LayoutParams(0,-2,1));
+        TextView aceButton = button("ACE-Step 1.5",!yueFamily && !levoFamily,v -> setFamily(false));
+        TextView yueButton = button("YuE2",yueFamily && !levoFamily,v -> setFamily(true));
+        TextView levoButton=button("LeVo 2",levoFamily,v -> {
+            if(busy || GenerationService.active)return;
+            saveSettings();if(levoPage!=null)levoPage.save();
+            getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_levo2",true).apply();
+            recreate();
+        });
+        TextView[] familyChoices={aceButton,yueButton,levoButton};
+        for(int i=0;i<familyChoices.length;i++){
+            TextView choice=familyChoices[i];
+            choice.setSingleLine(true);
+            choice.setPadding(dp(4),0,dp(4),0);
+            choice.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,dp(50),1);
+            if(i>0)params.leftMargin=dp(6);
+            familyButtons.addView(choice,params);
+        }
         familySelector.addView(familyButtons); content.addView(familySelector); gap(content,12);
+        levoPage=new LevoPage(this);
+        content.addView(levoPage.modelsView);content.addView(levoPage.generationView);
 
         LinearLayout ym = card(); yueModelsPage=ym;
         yueModelStatus=label("",13,muted,false);ym.addView(yueModelStatus);
@@ -1291,13 +1336,13 @@ public class MainActivity extends Activity {
         content.addView(settingsCard);
         selectTab(activeTab);
     }
-    private TextView modelAction(String title,View.OnClickListener action) {
+    TextView modelAction(String title,View.OnClickListener action) {
         TextView v=button(title,false,action);
         v.setBackground(StudioUi.surface(this,StudioUi.BG,16,true));
         v.setTextColor(text);v.setTextSize(15);v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         return v;
     }
-    private TextView modelChoice(View.OnClickListener action) {
+    TextView modelChoice(View.OnClickListener action) {
         TextView view=new TextView(this);
         view.setTextSize(15);view.setTextColor(text);
         view.setTypeface(Typeface.DEFAULT,Typeface.NORMAL);
@@ -1305,10 +1350,10 @@ public class MainActivity extends Activity {
         view.setBackground(StudioUi.surface(this,Color.rgb(52,40,82),16,true));
         view.setOnClickListener(action);return view;
     }
-    private void setDownloadEnabled(TextView view,boolean enabled) {
+    void setDownloadEnabled(TextView view,boolean enabled) {
         view.setEnabled(enabled);view.setAlpha(enabled?1f:.4f);
     }
-    private void setSelectedModelSummary(TextView view,Models.Item item,boolean present) {
+    void setSelectedModelSummary(TextView view,Models.Item item,boolean present) {
         if(item==null){view.setText(UiText.pick(this,"Не выбрана","Not selected"));return;}
         String info=String.format(Locale.ROOT,"%.2f GB  ·  ",item.size/1e9)+
             UiText.pick(this,present?"✓ На устройстве":"↓ Не скачана",present?"✓ On device":"↓ Not downloaded");
@@ -1320,7 +1365,7 @@ public class MainActivity extends Activity {
         value.setSpan(new android.text.style.ForegroundColorSpan(present?Color.rgb(113,220,169):muted),start,value.length(),0);
         view.setText(value);
     }
-    private EditText numberInput(String hint, String value, boolean decimalOrSigned) {
+    EditText numberInput(String hint, String value, boolean decimalOrSigned) {
         EditText e = input(hint, 1);
         e.setSingleLine(true);
         e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER |
@@ -1330,7 +1375,7 @@ public class MainActivity extends Activity {
     private TextView generationLabel(String russian,String english) {
         return label(UiText.pick(this,russian,english),13,muted,true);
     }
-    private void generationField(LinearLayout parent,String russian,String english,View field) {
+    void generationField(LinearLayout parent,String russian,String english,View field) {
         parent.addView(generationLabel(russian,english));
         gap(parent,8);
         parent.addView(field);
@@ -1445,6 +1490,9 @@ public class MainActivity extends Activity {
         String[] tags=yue
             ? new String[]{"[Intro]","[Verse]","[Pre-Chorus]","[Chorus]","[Post-Chorus]","[Bridge]","[Interlude]","[Instrumental Break]","[Outro]"}
             : new String[]{"[Intro]","[Verse]","[Pre-Chorus]","[Chorus]","[Bridge]","[Instrumental Break]","[Outro]"};
+        return lyricTags(field,tags,false);
+    }
+    View lyricTags(EditText field,String[] tags,boolean sectionSeparator) {
         HorizontalScrollView scroll=new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1458,8 +1506,15 @@ public class MainActivity extends Activity {
                 int start=field.getSelectionStart(),end=field.getSelectionEnd();
                 if(start<0 || end<0)start=end=field.length();
                 int from=Math.min(start,end),to=Math.max(start,end);
-                field.getText().replace(from,to,tag);
-                field.requestFocus();field.setSelection(from+tag.length());
+                String prefix="";
+                if(sectionSeparator && from>0){
+                    String before=field.getText().subSequence(0,from).toString().trim();
+                    if(!before.isEmpty())prefix=before.endsWith(";")?" ":" ; ";
+                }
+                String inserted=prefix+tag+" ";
+                if(!sectionSeparator)inserted=tag;
+                field.getText().replace(from,to,inserted);
+                field.requestFocus();field.setSelection(from+inserted.length());
             });
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.rightMargin=dp(8);
             row.addView(chip,lp);
@@ -1530,6 +1585,7 @@ public class MainActivity extends Activity {
             .putInt("backend", backendSelector.getSelectedItemPosition()).apply();
     }
     @Override protected void onPause() {
+        if(levoPage!=null)levoPage.save();
         saveYueSettings();
         if(libraryPage!=null)libraryPage.onHidden();
         if(lastPlayer!=null)lastPlayer.release();
@@ -1713,6 +1769,9 @@ public class MainActivity extends Activity {
             }).show();
     }
     private void addModelActions(LinearLayout row,Models.Item item,boolean yue,int kind,TextView info) {
+        addModelActions(row,item,yue?"YuE2":"ACE",kind,info);
+    }
+    void addModelActions(LinearLayout row,Models.Item item,String family,int kind,TextView info) {
         LinearLayout actions=new LinearLayout(this);
         TextView download=button(UiText.pick(this,"↓ Скачать","↓ Download"),false,v->{
             if(busy)return;
@@ -1722,8 +1781,9 @@ public class MainActivity extends Activity {
                 .setMessage(item.name+String.format(Locale.ROOT,"\n%.2f GB",item.size/1e9))
                 .setNegativeButton(UiText.pick(this,"Отмена","Cancel"),null)
                 .setPositiveButton(UiText.pick(this,"Скачать","Download"),(dialog,which)->{
-                    if(startModelDownload(item,yue,info)){
-                        if(yue)saveYueModelChoice(kind,item);else saveModelChoice(kind,item);
+                    if(startModelDownload(item,family,info)){
+                        if(family.equals("LeVo"))levoPage.selectModel(kind,item.name);
+                        else if(family.equals("YuE2"))saveYueModelChoice(kind,item);else saveModelChoice(kind,item);
                         info.setText(UiText.pick(this,"Подготовка загрузки…","Preparing download…"));
                         showDownloadProgress(item.name,UiText.pick(this,"Подготовка загрузки…","Preparing download…"));
                     }
@@ -1741,7 +1801,7 @@ public class MainActivity extends Activity {
                     getSharedPreferences("verified_models",MODE_PRIVATE).edit().remove(item.name).apply();
                     info.setText(UiText.pick(this,"↓ Не скачана","↓ Not downloaded"));info.setTextColor(muted);
                     refreshModelActions(row,file);
-                    updateModels();updateYueModels();
+                    updateModels();updateYueModels();if(levoPage!=null)levoPage.updateModels();
                 }).show();
         });
         LinearLayout.LayoutParams first=new LinearLayout.LayoutParams(0,-2,1);first.rightMargin=dp(6);
@@ -1755,7 +1815,7 @@ public class MainActivity extends Activity {
             download.setEnabled(false);download.setAlpha(.4f);
         }
     }
-    private void refreshModelActions(LinearLayout row,File file) {
+    void refreshModelActions(LinearLayout row,File file) {
         Object tag=row.getTag();if(!(tag instanceof Object[]))return;
         Object[] values=(Object[])tag;
         TextView download=(TextView)values[0],remove=(TextView)values[1];
@@ -1764,7 +1824,7 @@ public class MainActivity extends Activity {
         remove.setVisibility(exists?View.VISIBLE:View.GONE);
         download.setEnabled(true);download.setAlpha(1f);
     }
-    private void showError(String title, String message) {
+    void showError(String title, String message) {
         if(isFinishing() || isDestroyed())return;
         new android.app.AlertDialog.Builder(this).setTitle(UiText.translate(this, title)).setMessage(UiText.translate(this, message)).setPositiveButton(UiText.translate(this, "Понятно"), null).show();
     }
@@ -2140,6 +2200,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==31 && levoPage!=null){levoPage.onActivityResult(request,result,data);return;}
         if(request==PICK_ACE_AUDIO || request==PICK_ACE_REFERENCE){
             if(result!=RESULT_OK || data==null || data.getData()==null)return;
             Uri uri=data.getData();String name=null;
@@ -2252,5 +2313,5 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> { busy = false; updateModels(); updateYueModels(); Toast.makeText(this, "Импортировано: " + success + ", ошибок: " + errors, Toast.LENGTH_LONG).show(); });
         });
     }
-    @Override protected void onDestroy() { progressHandler.removeCallbacks(serviceProgress);unregisterReceiver(downloadReceiver);downloadInfo=null;if(libraryPage!=null)libraryPage.close(); super.onDestroy(); yueProgressHandler.removeCallbacks(yueProgress); stopNativeProgress(); progressHandler.removeCallbacks(totalTick); if (player != null) player.release(); io.shutdown(); }
+    @Override protected void onDestroy() { if(levoPage!=null)levoPage.close();progressHandler.removeCallbacks(serviceProgress);unregisterReceiver(downloadReceiver);downloadInfo=null;if(libraryPage!=null)libraryPage.close(); super.onDestroy(); yueProgressHandler.removeCallbacks(yueProgress); stopNativeProgress(); progressHandler.removeCallbacks(totalTick); if (player != null) player.release(); io.shutdown(); }
 }

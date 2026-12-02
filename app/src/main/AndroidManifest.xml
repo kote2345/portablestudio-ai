@@ -14,6 +14,9 @@
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libadsprpc.so" android:required="false" />
         <service android:name=".ModelDownloadService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".LevoService" android:process=":levo" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-initiated local LeVo music inference and model preparation" />
+        </service>
         <service android:name=".GenerationService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="On-device music model inference initiated by the user" />
         </service>
