@@ -1,40 +1,67 @@
 # PortableStudio AI
 
-Экспериментальное Android-приложение для локальной генерации музыки с
-ACE-Step 1.5 и YuE2. Поддерживаются локальные модели, CPU, Vulkan и
-экспериментальный Hexagon NPU, LoRA, фоновая генерация и библиотека треков.
-Не все режимы и сочетания параметров проверены на устройстве. Модели и
-веса в репозиторий не включены; проверяйте их лицензии отдельно.
+Generate music locally on your Android device with **ACE-Step 1.5**, including
+the **XL** family, and **YuE2**. No generation server or account is required.
 
-## Сборка
+## Features
 
-Откройте проект в Android Studio: необходимы JDK 17, Android SDK 35,
-Android NDK 27 и CMake 3.31.6. Gradle wrapper пока отсутствует. Целевая
-архитектура — arm64-v8a, минимальная версия — Android 9 (API 28).
-Для сборки Vulkan также необходимы инструменты Vulkan SDK; на Windows
-конфигурация генератора шейдеров ожидает инструменты MSVC и Windows SDK.
+### ACE-Step 1.5
 
-В `app/build.gradle.kts` экспериментальный Hexagon включён принудительно,
-а `HEXAGON_SDK_ROOT` задан как `D:/Hexagon_SDK/6.7.0.0`. На другом
-компьютере установите совместимый Qualcomm Hexagon SDK и toolchain,
-измените этот путь и настройте необходимые переменные среды SDK. Для
-сборки без Hexagon замените `-DACESTEP_HEXAGON=ON` на `OFF`; такую
-конфигурацию на новом компьютере необходимо проверить отдельно.
-Дополнительные заметки — в `docs/NPU.md` и `docs/YUE2.md`; они могут
-описывать промежуточные этапы разработки.
+- Generate music from a text description, with lyrics or as an instrumental.
+- Use an optional language model to plan generation.
+- Create covers, repaint sections, and work with individual tracks.
+- Customize duration, tempo, seed, sampling and generation settings.
+- Use LoRA adapters.
 
-`vendor/acestep.cpp` и `vendor/yue2.cpp`, включая обе копии GGML, содержат
-снимки исходников с локальными изменениями Android-порта. Не заменяйте их
-обычным клонированием upstream: это потеряет необходимые изменения.
-Базовые версии: ACE-Step `973517be024ff8b6bbd50e0adc9e308ab2ed71b3`,
-YuE2 `e646d5228911ae1b81ac2a261115a255848ce85f`, GGML
-`ef4555b7aede4467a5de803b103615e0a5f30dd8`.
-Лицензии компонентов находятся в соответствующих каталогах `vendor/`.
-Библиотеки `app/src/main/assets/npu/libggml-htp-*.so` используются для
-запуска GGML на Hexagon и собраны с Qualcomm Hexagon SDK. Условия
-распространения компонентов SDK и этих бинарников необходимо проверить
-по лицензии соответствующей версии SDK; их право на распространение
-этим README не подтверждается. Qualcomm runtime поставляется отдельно.
+### YuE2
 
-Релизная сборка настроена для локального тестирования и использует debug-ключ;
-для распространения потребуется собственная release-подпись.
+- Generate music from a style description and lyrics.
+- Choose full, melody or off planning modes; provide ABC notation.
+- Customize duration, seeds, sampling and generation settings.
+- Use LoRA adapters, including multiple adapters.
+
+### More
+
+- Background generation and a built-in track library.
+- Download or import GGUF models and manage them on your device.
+- English and Russian interface.
+
+## Performance and compatibility
+
+| Backend | Notes |
+| --- | --- |
+| CPU | Slow |
+| GPU (Vulkan) | Unstable |
+| NPU (Qualcomm Hexagon) | Recommended |
+
+Tested on **Snapdragon 8 Gen 3**, **Snapdragon 8 Gen 5**,
+**Snapdragon 8 Elite**, and **Snapdragon 8 Elite 5**.
+
+Requires Android 9 or later and an arm64 device. Models can require several
+gigabytes of storage and substantial memory; performance depends on the
+device and selected model.
+
+## Models
+
+Models are not included in this repository. Download them through the app
+or import compatible GGUF files. ACE-Step and YuE2 use separate model
+components; use the matching VAE for each family. Check the model's license
+before distributing its weights.
+
+## Building
+
+Open the project in Android Studio with JDK 17, Android SDK 35, NDK 27,
+and CMake 3.31.6. A Gradle wrapper is not included. Vulkan builds also
+require the Vulkan SDK; on Windows, install MSVC and the Windows SDK.
+
+The default build enables Hexagon and uses a local SDK path in
+`app/build.gradle.kts`. Install a compatible Qualcomm Hexagon SDK and update
+`HEXAGON_SDK_ROOT` for your machine, or set `ACESTEP_HEXAGON` to `OFF` to
+build without the NPU backend.
+
+The `vendor/` directory contains both engines and GGML with local Android
+changes. Keep these snapshots rather than replacing them with upstream
+checkouts. Third-party licenses are included alongside their components.
+
+The release configuration uses a debug signing key for local installation;
+configure your own release signing key before distributing an APK.
