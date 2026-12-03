@@ -42,6 +42,10 @@ final class Models {
     }
     static Item[] catalog(boolean yue) throws Exception {
         String repo = yue ? "YuE2-GGUF" : "ACE-Step-1.5-GGUF";
+        return catalog(repo,yue);
+    }
+    static Item[] miniMaxCatalog() throws Exception { return catalog("MiniMax-Music3-GGUF",false); }
+    private static Item[] catalog(String repo,boolean yue) throws Exception {
         URL url = new URL("https://huggingface.co/api/models/Serveurperso/" + repo + "/tree/main?recursive=false&expand=false&limit=1000");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setConnectTimeout(30000); conn.setReadTimeout(60000);
@@ -59,7 +63,7 @@ final class Models {
         for (int i = 0; i < array.length(); i++) {
             JSONObject obj = array.getJSONObject(i); String name = obj.optString("path");
             JSONObject lfs = obj.optJSONObject("lfs");
-            boolean supported = yue ? yueKind(name) >= 0 : kind(name) >= 0;
+            boolean supported = repo.equals("MiniMax-Music3-GGUF") ? miniMaxKind(name)>=0 : yue ? yueKind(name) >= 0 : kind(name) >= 0;
             if (!supported || !name.endsWith(".gguf") || name.contains("/") || lfs == null) continue;
             String sha = lfs.optString("oid"); long size = obj.optLong("size");
             if (sha.matches("[0-9a-f]{64}") && size > 0) result.add(new Item(name, size, sha));
@@ -74,6 +78,12 @@ final class Models {
         if (n.startsWith("mert-v2-fullsong-") && n.endsWith(".gguf")) return 2;
         if (n.startsWith("sheetsage2-") && n.endsWith(".gguf")) return 3;
         if (n.startsWith("yue2-mothersuperior-realaudio-tokenizer-") && n.endsWith(".gguf")) return 4;
+        return -1;
+    }
+    static int miniMaxKind(String name) {
+        String[] components={"language_model","rvq_depth_decoder","condition_encoder","transformer","vocoder"};
+        for(int i=0;i<components.length;i++)
+            if(name.startsWith("MiniMax-Music3-"+components[i]+"-") && name.endsWith(".gguf"))return i;
         return -1;
     }
     static String digest(File file, Progress progress, String name) throws Exception {
@@ -110,7 +120,7 @@ final class Models {
             if (dir.getUsableSpace() < item.size - offset + 32L * 1024 * 1024) throw new Exception("Недостаточно свободного места");
             if (offset < item.size) {
                 String base=family.equals("LeVo")?"https://huggingface.co/ckadirt/LeVo2-GGUF/resolve/"+LevoService.REV+"/":
-                    "https://huggingface.co/Serveurperso/"+(family.equals("YuE2")?"YuE2-GGUF":"ACE-Step-1.5-GGUF")+"/resolve/main/";
+                    "https://huggingface.co/Serveurperso/"+(family.equals("MiniMax")?"MiniMax-Music3-GGUF":family.equals("YuE2")?"YuE2-GGUF":"ACE-Step-1.5-GGUF")+"/resolve/main/";
                 URL url = new URL(base + item.name);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 conn.setConnectTimeout(30000); conn.setReadTimeout(60000);

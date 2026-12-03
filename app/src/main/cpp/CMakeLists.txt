@@ -5,6 +5,23 @@ set(LEVO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../vendor/LeVo2.cpp")
 set(LEVO_BUILD "${CMAKE_CURRENT_BINARY_DIR}/levo-isolated")
 set(LEVO_HEX_OPTIONS -DGGML_HEXAGON=OFF)
 set(LEVO_HEX_ARCHIVE)
+set(UPSTREAM "${CMAKE_CURRENT_LIST_DIR}/../../../../vendor/acestep.cpp")
+set(MINIMAX "${CMAKE_CURRENT_LIST_DIR}/../../../../vendor/minimaxmusic.cpp")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/minimax-version/version.h" "#define MM3_VERSION \"android-9c7c3b9\"\n")
+add_library(minimaxengine SHARED minimax-bridge.cpp "${MINIMAX}/tools/mm-synth.cpp"
+    "${MINIMAX}/src/pipeline.cpp" "${MINIMAX}/src/model-store.cpp" "${MINIMAX}/src/request.cpp")
+set_source_files_properties("${MINIMAX}/tools/mm-synth.cpp" PROPERTIES COMPILE_DEFINITIONS "main=mm_synth_main")
+target_compile_definitions(minimaxengine PRIVATE MM3_ANDROID)
+target_include_directories(minimaxengine PRIVATE "${MINIMAX}/src" "${MINIMAX}"
+    "${MINIMAX}/vendor/yyjson" "${CMAKE_CURRENT_BINARY_DIR}/minimax-version" "${UPSTREAM}/ggml/include")
+target_compile_options(minimaxengine PRIVATE -fvisibility=hidden)
+target_link_options(minimaxengine PRIVATE -Wl,-Bsymbolic -Wl,--exclude-libs,ALL)
+target_link_libraries(minimaxengine PRIVATE yyjson ggml log)
+add_executable(minimax-component-bench EXCLUDE_FROM_ALL minimax-component-bench.cpp)
+target_include_directories(minimax-component-bench PRIVATE "${MINIMAX}/src" "${MINIMAX}"
+    "${UPSTREAM}/ggml/include")
+target_link_libraries(minimax-component-bench PRIVATE yyjson ggml log)
+
 if(ACESTEP_HEXAGON)
     set(LEVO_HEX_OPTIONS -DGGML_HEXAGON=ON "-DHEXAGON_SDK_ROOT=${HEXAGON_SDK_ROOT}" -DPREBUILT_LIB_DIR=android
         -DGGML_HEXAGON_HTP_ARCHS=v81)
@@ -140,7 +157,7 @@ if(ACESTEP_HEXAGON)
     target_link_options(acestep PRIVATE -Wl,-Bsymbolic -Wl,--exclude-libs,ALL)
     set_source_files_properties(hexagon-polling.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
     set_source_files_properties(levo-hexagon-polling.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
-    foreach(engine acestep yueengine levoengine)
+    foreach(engine acestep yueengine levoengine minimaxengine)
         if(TARGET ${engine})
             # Each engine gets its own bounded-polling host backend. Neither
             # the upstream backend sources nor the DSP libraries are modified.
@@ -155,6 +172,10 @@ if(ACESTEP_HEXAGON)
             target_link_libraries(${engine} PRIVATE htp_iface)
         endif()
     endforeach()
+    target_sources(minimax-component-bench PRIVATE hexagon-polling.cpp)
+    target_include_directories(minimax-component-bench PRIVATE "${UPSTREAM}/ggml/src/ggml-hexagon"
+        "$<TARGET_PROPERTY:ggml-hexagon,INCLUDE_DIRECTORIES>")
+    target_link_libraries(minimax-component-bench PRIVATE htp_iface)
 endif()
 
 if(ACESTEP_HEXAGON)

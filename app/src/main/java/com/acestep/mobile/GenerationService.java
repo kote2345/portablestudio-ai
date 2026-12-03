@@ -13,6 +13,7 @@ public final class GenerationService extends Service {
     private static final int ID=1702;
     private static Runnable pending;
     static volatile boolean active, yue, cancelled;
+    static volatile boolean minimax;
     static volatile String status="", log="";
     static volatile int percent=-1;
     static volatile long started, elapsed;
@@ -35,14 +36,14 @@ public final class GenerationService extends Service {
     static void cancelJob() {
         if(!active)return;
         cancelled=true;
-        if(yue)YueEngine.cancel();else Engine.cancel();
+        if(minimax)MiniMaxEngine.cancel();else if(yue)YueEngine.cancel();else Engine.cancel();
     }
     private Notification notification(boolean running) {
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder b=new Notification.Builder(this,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle((yue?"YuE2":"ACE-Step")+" · "+status)
+            .setContentTitle((minimax?"MiniMax Music 3":yue?"YuE2":"ACE-Step")+" · "+status)
             .setContentText(String.format(java.util.Locale.ROOT,"%d:%02d · %s",elapsed/60,elapsed%60,
                 percent<0?UiText.pick(this,"Выполняется","Working"):percent+"%"))
             .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(running);
@@ -59,7 +60,7 @@ public final class GenerationService extends Service {
             if(!active)return;
             elapsed=(SystemClock.elapsedRealtime()-started)/1000;
             try {
-                log=yue?YueEngine.logTail():Engine.logTail();
+                log=minimax?"":yue?YueEngine.logTail():Engine.logTail();
                 Matcher m=STEPS.matcher(log);int p=-1;
                 while(m.find()){
                     int total=Integer.parseInt(m.group(2));
@@ -110,6 +111,7 @@ public final class GenerationService extends Service {
                 if(wake!=null && wake.isHeld())wake.release();
                 stopForeground(false);
                 ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(ID,notification(false));
+                minimax=false;
                 stopSelf();
             });}
         });
