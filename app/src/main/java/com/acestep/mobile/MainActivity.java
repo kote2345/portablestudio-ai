@@ -1053,7 +1053,7 @@ public class MainActivity extends Activity {
             getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_levo2",true).putBoolean("family_minimax",false).apply();
             recreate();
         });
-        TextView miniMaxButton=button("MiniMax",miniMaxFamily,v->{
+        TextView miniMaxButton=button("MiniMax Music 3",miniMaxFamily,v->{
             if(busy||GenerationService.active)return;
             saveSettings();
             getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_minimax",true)
@@ -1065,13 +1065,16 @@ public class MainActivity extends Activity {
         for(int i=0;i<familyChoices.length;i++){
             TextView choice=familyChoices[i];
             choice.setSingleLine(true);
-            choice.setPadding(dp(4),0,dp(4),0);
-            choice.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
-            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,dp(50),1);
+            choice.setPadding(dp(16),0,dp(16),0);
+            choice.setTextSize(14);
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,dp(50));
             if(i>0)params.leftMargin=dp(6);
             familyButtons.addView(choice,params);
         }
-        familySelector.addView(familyButtons); content.addView(familySelector); gap(content,12);
+        HorizontalScrollView familyScroll=new HorizontalScrollView(this);
+        familyScroll.setHorizontalScrollBarEnabled(false);
+        familyScroll.addView(familyButtons);
+        familySelector.addView(familyScroll); content.addView(familySelector); gap(content,12);
         levoPage=new LevoPage(this);
         content.addView(levoPage.modelsView);content.addView(levoPage.generationView);
         miniMaxPage=new MiniMaxPage(this);
