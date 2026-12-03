@@ -92,6 +92,7 @@ public class MainActivity extends Activity {
     private boolean levoFamily;
     private LevoPage levoPage;
     private static volatile String sessionTracks = "[]";
+    private static boolean yueDraftInitialized;
     private static volatile boolean awaitingLevoResult;
     String levoStarted(int seconds){
         awaitingLevoResult=true;
@@ -373,6 +374,12 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if(!yueDraftInitialized) {
+            yueDraftInitialized=true;
+            getSharedPreferences("yue_settings",MODE_PRIVATE).edit()
+                .remove("semantic_tokens").remove("source_tokens").remove("abc")
+                .remove("source_start").remove("source_end").apply();
+        }
         android.content.IntentFilter filter=new android.content.IntentFilter(ModelDownloadService.UPDATE);
         if(android.os.Build.VERSION.SDK_INT>=33)registerReceiver(downloadReceiver,filter,android.content.Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(downloadReceiver,filter);
@@ -1146,6 +1153,19 @@ public class MainActivity extends Activity {
         gap(samplingPanel,GENERATION_SECTION_GAP_DP);
         yueSemanticTokens=input("1,2,3,…",3);
         yueSourceTokens=input("1,2,3,…",3);
+        android.text.InputFilter wrapTokens=(source,start,end,dest,dstart,dend)->{
+            StringBuilder result=new StringBuilder(end-start+32);
+            int column=0;
+            for(int i=start;i<end;i++) {
+                char c=source.charAt(i);
+                result.append(c);
+                if(c=='\n' || c=='\r')column=0;
+                else if(++column>=120 && c==','){result.append('\n');column=0;}
+            }
+            return result.toString();
+        };
+        yueSemanticTokens.setFilters(new android.text.InputFilter[]{wrapTokens});
+        yueSourceTokens.setFilters(new android.text.InputFilter[]{wrapTokens});
         yueSourceStart=numberInput("0","0",true);yueSourceEnd=numberInput("-1","-1",true);
         android.content.SharedPreferences tokenPrefs=getSharedPreferences("yue_settings",MODE_PRIVATE);
         yueSemanticTokens.setText(tokenPrefs.getString("semantic_tokens",""));
