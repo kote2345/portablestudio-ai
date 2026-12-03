@@ -42,6 +42,7 @@ the **XL** family, **YuE2**, and **LeVo 2**. No generation server or account is 
 ### More
 
 - Background generation and a built-in track library.
+- Preview audio as it is generated, with a progressively drawn waveform.
 - Download or import GGUF models and manage them on your device.
 - English and Russian interface.
 - Model weights are not included; download them through the app or import

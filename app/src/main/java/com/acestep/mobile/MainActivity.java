@@ -72,6 +72,9 @@ public class MainActivity extends Activity {
     private Spinner threadSelector;
     private Spinner backendSelector;
     private CheckBox useLm;
+    private LivePreviewSession livePreview;
+    private LivePreviewSession yueLiveSession;
+    private LivePreviewSession levoLiveSession;
     private View modelsPage, generationPage, settingsPage, lastTrackView, lastExportView;
     private final TextView[] modelChoices = new TextView[4];
     private final TextView[] tabs = new TextView[4];
@@ -84,10 +87,23 @@ public class MainActivity extends Activity {
     private LevoPage levoPage;
     private static volatile String sessionTracks = "[]";
     private static volatile boolean awaitingLevoResult;
-    void levoStarted(){awaitingLevoResult=true;}
+    String levoStarted(int seconds){
+        awaitingLevoResult=true;
+        if (levoLiveSession != null) levoLiveSession.close();
+        levoLiveSession = GenerationSettings.previewEnabled(this) ?
+            new LivePreviewSession(this, lastTracks, 1, seconds) : null;
+        return levoLiveSession == null ? "" : levoLiveSession.prefix.getAbsolutePath();
+    }
+    void levoFailed(){
+        if (!awaitingLevoResult) return;
+        awaitingLevoResult=false;
+        if(levoLiveSession!=null)levoLiveSession.finish(false);
+        updateLastPlayer();
+    }
     private void clearSessionTracks(){
         sessionTracks="[]";
         awaitingLevoResult=false;
+        if(levoLiveSession!=null)levoLiveSession.finish(true);
         updateLastPlayer();
     }
     void levoFinished(String path){
@@ -712,6 +728,16 @@ public class MainActivity extends Activity {
         final boolean limitedHtp="HTP0".equals(device) && android.os.Build.VERSION.SDK_INT>=31 &&
             "SM8650".equalsIgnoreCase(android.os.Build.SOC_MODEL);
         final String abc=yueAbc.getText().toString();
+        if (yueLiveSession != null) yueLiveSession.close();
+        final LivePreviewSession preview;
+        if (GenerationSettings.previewEnabled(this)) {
+            for (WavePlayer player : batchPlayers) player.release();
+            batchPlayers.clear();
+            preview = new LivePreviewSession(this, lastTracks, batch * lmBatch, seconds);
+            yueLiveSession = preview;
+        } else {
+            preview = null; yueLiveSession = null;
+        }
         busy=true;stopRequested=false;generationStart=android.os.SystemClock.elapsedRealtime();
         yueRunning=true;
         yueGenerationBar.setVisibility(View.VISIBLE);
@@ -724,6 +750,7 @@ public class MainActivity extends Activity {
         Toast.makeText(this,UiText.pick(this,"Генерация YuE2 запущена","YuE2 generation started"),Toast.LENGTH_LONG).show();
         requestGenerationNotifications();
         GenerationService.submit(this,true,()->{
+            boolean previewSucceeded = false;
             try{
                 String base="yue2-"+System.currentTimeMillis();
                 File logs=new File(publicRoot(),"logs");
@@ -770,6 +797,7 @@ public class MainActivity extends Activity {
                 // v75 FastRPC has a smaller mapping budget; full model context exhausts it.
                 if(limitedHtp){args.add("--max-seq");args.add(seconds>120?"9216":"8192");}
                 if(loraStack.length()>0){args.add("--adapters");args.add(loraDir(true).getAbsolutePath());}
+                YueEngine.setPreviewPath(preview == null ? "" : preview.prefix.getAbsolutePath());
                 int result=YueEngine.run(args.toArray(new String[0]),logFile.getAbsolutePath());
                 if(stopRequested || GenerationService.cancelled)throw new java.util.concurrent.CancellationException();
                 if(result!=0)throw new Exception("YuE2 engine error "+result);
@@ -787,6 +815,7 @@ public class MainActivity extends Activity {
                 }
                 getSharedPreferences("tracks",MODE_PRIVATE).edit().putString("last",results.getString(0)).putString("last_batch",results.toString()).apply();
                 sessionTracks=results.toString();
+                previewSucceeded = true;
                 runOnUiThread(()->{yueConsole.setText(YueEngine.logTail());yueRunning=false;yueGenerationBar.setVisibility(View.GONE);yueProgressHandler.removeCallbacks(yueProgress);
                     yueTime.setText(UiText.pick(this,"Общее время: ","Total time: ")+formatTime((android.os.SystemClock.elapsedRealtime()-started)/1000));
                     yueStatus.setText(UiText.pick(this,"Песня готова","Song ready"));busy=false;generationStart=0;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -802,6 +831,10 @@ public class MainActivity extends Activity {
                     if(stopRequested || e instanceof java.util.concurrent.CancellationException)
                         Toast.makeText(this,UiText.pick(this,"Генерация остановлена","Generation stopped"),Toast.LENGTH_LONG).show();
                     else showError("Ошибка генерации",e.toString());});
+            } finally {
+                YueEngine.setPreviewPath("");
+                final boolean ok = previewSucceeded;
+                if (preview != null) runOnUiThread(() -> { preview.finish(ok); updateLastPlayer(); });
             }
         });
     }
@@ -1349,6 +1382,29 @@ public class MainActivity extends Activity {
         settingsCard.addView(label(UiText.pick(this, "Настройки приложения", "App settings"), 22, text, true));
         gap(settingsCard, 16);
         settingsCard.addView(button(UiText.pick(this, "Язык · Русский", "Language · English"), false, v -> languageSettings()));
+        gap(settingsCard, 24);
+        settingsCard.addView(label(UiText.pick(this,"Настройки генерации","Generation settings"),18,text,true));
+        gap(settingsCard, 16);
+        LinearLayout previewRow=column();
+        previewRow.setPadding(dp(16),dp(16),dp(16),dp(16));
+        previewRow.setBackground(StudioUi.surface(this,StudioUi.BG,14,true));
+        LinearLayout previewHeader=new LinearLayout(this);
+        previewHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView previewTitle=label(UiText.pick(this,"Предпрослушивание","Live preview"),15,text,true);
+        previewHeader.addView(previewTitle,new LinearLayout.LayoutParams(0,-2,1));
+        Switch previewSetting=new Switch(this);
+        previewSetting.setContentDescription(UiText.pick(this,"Предпрослушивание","Live preview"));
+        previewSetting.setChecked(GenerationSettings.previewEnabled(this));
+        previewSetting.setOnCheckedChangeListener((button, checked) ->
+            GenerationSettings.setPreviewEnabled(this,checked));
+        previewHeader.addView(previewSetting);
+        previewRow.addView(previewHeader);
+        gap(previewRow, 8);
+        previewRow.addView(label(UiText.pick(this,
+            "Слушайте песню по мере готовности. Предпрослушивание звучит тише готового трека.",
+            "Listen as the song is generated. The preview is quieter than the final track."),
+            12,muted,false));
+        settingsCard.addView(previewRow);
         content.addView(settingsCard);
         selectTab(activeTab);
     }
@@ -1995,6 +2051,20 @@ public class MainActivity extends Activity {
             return;
         }
         Models.Item[] chosen = selected.clone();
+        final File previewFile;
+        final LivePreviewSession preview;
+        if (GenerationSettings.previewEnabled(this) && task.equals("text2music")) {
+            if (livePreview != null) livePreview.close();
+            for (WavePlayer player : batchPlayers) player.release();
+            batchPlayers.clear();
+            preview = new LivePreviewSession(this, lastTracks, batch * (runLm ? lmBatch : 1), length);
+            previewFile = preview.prefix;
+            livePreview = preview;
+        } else {
+            previewFile = null; preview = null;
+            if (livePreview != null) livePreview.close();
+            livePreview = null;
+        }
         busy = true;
         aceGenerationBar.setVisibility(View.VISIBLE);
         stopRequested = false;
@@ -2007,6 +2077,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         requestGenerationNotifications();
         GenerationService.submit(this,false,() -> {
+            boolean previewSucceeded = false;
             try {
                 File dir = new File(publicRoot(), "tracks"); if (!dir.exists() && !dir.mkdirs()) throw new Exception("Не удалось создать папку треков");
                 String base = "track-" + System.currentTimeMillis();
@@ -2092,6 +2163,7 @@ public class MainActivity extends Activity {
                     }
                     Engine.setReferencePath(referenceCopy!=null?referenceCopy.getAbsolutePath():
                         task.equals("cover-nofsq") && sourceCopy!=null?sourceCopy.getAbsolutePath():"");
+                    Engine.setPreviewPath(previewFile == null ? "" : previewFile.getAbsolutePath());
                     for(int i=0;i<(runLm?lmBatch:1);i++){
                         File plan=runLm?new File(dir,base+i+".json"):request;
                         int synth=Engine.run(active.getAbsolutePath(),plan.getAbsolutePath(),true,selectedThreads,device,gpuFlags,nodes,chunk,overlap);
@@ -2139,6 +2211,7 @@ public class MainActivity extends Activity {
                 getSharedPreferences("tracks",MODE_PRIVATE).edit().putString("last",results.getString(0)).putString("last_batch",results.toString()).apply();
                 sessionTracks=results.toString();
                 long totalSeconds = (android.os.SystemClock.elapsedRealtime() - generationStart) / 1000;
+                previewSucceeded = true;
                 runOnUiThread(() -> { stopNativeProgress(); progressHandler.removeCallbacks(totalTick); getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); busy = false; generationStart = 0; generationStatus.setText("Трек готов"); generationTime.setText("Время генерации песни: " + formatTime(totalSeconds)); updateModels(); Toast.makeText(this, "Трек готов за " + formatTime(totalSeconds), Toast.LENGTH_LONG).show(); });
             } catch (Throwable e) {
                 GenerationService.failure=e.toString();
@@ -2152,11 +2225,20 @@ public class MainActivity extends Activity {
                 catch (Throwable ignored) {}
                 String message = detail;
                 runOnUiThread(() -> { stopNativeProgress(); progressHandler.removeCallbacks(totalTick); getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); busy = false; generationStart = 0; generationStatus.setText("Ошибка генерации"); generationConsole.setText(message); updateModels(); showError("Ошибка генерации", message); });
+            } finally {
+                Engine.setPreviewPath("");
+                final boolean ok = previewSucceeded;
+                if (preview != null) runOnUiThread(() -> { preview.finish(ok); updateLastPlayer(); });
             }
         });
     }
     private void updateLastPlayer() {
         if(lastTracks==null)return;
+        LivePreviewSession preview = levoFamily ? levoLiveSession : yueFamily ? yueLiveSession : livePreview;
+        if (preview != null) {
+            if (preview.isPending()) return;
+            if (preview.bindResults(sessionTracks, file -> libraryPage.export(file))) return;
+        }
         for(WavePlayer p:batchPlayers)p.release();
         batchPlayers.clear();lastTracks.removeAllViews();
         org.json.JSONArray paths;
@@ -2165,15 +2247,9 @@ public class MainActivity extends Activity {
         for(int i=0;i<paths.length();i++){
             final File file=new File(paths.optString(i));
             if(!file.isFile())continue;
-            if(!batchPlayers.isEmpty())gap(lastTracks,GENERATION_SECTION_GAP_DP);
-            LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);row.setGravity(Gravity.CENTER_VERTICAL);
             WavePlayer p=new WavePlayer(this);p.setFile(file);batchPlayers.add(p);
-            row.addView(p,new LinearLayout.LayoutParams(0,-2,1));
-            TextView save=button("↓",false,v->libraryPage.export(file));
-            save.setContentDescription(UiText.pick(this,"Сохранить в Downloads","Save to Downloads"));
-            save.setTextSize(22);save.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(dp(56),-1);sp.leftMargin=dp(8);
-            row.addView(save,sp);lastTracks.addView(row);
+            TrackOutput row=TrackOutput.addTo(lastTracks,p,i,paths.length());
+            row.setExport(() -> libraryPage.export(file));
         }
     }
     private void playLast() {

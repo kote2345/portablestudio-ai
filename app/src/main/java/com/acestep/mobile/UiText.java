@@ -43,6 +43,8 @@ final class UiText {
             {"Асинхронное выполнение", "Asynchronous execution"},
             {"Вернуть осторожный профиль Vulkan", "Reset to conservative Vulkan profile"},
             {"НАСТРОЙКИ ГЕНЕРАЦИИ", "GENERATION SETTINGS"},
+            {"Настройки генерации", "Generation settings"},
+            {"Предпрослушивание во время генерации", "Preview while generating"},
             {"МУЗЫКАЛЬНЫЙ ПЛАН · LM", "MUSICAL PLAN · LM"},
             {"Использовать языковую модель", "Use language model"},
             {"Включено: LM создаёт аудиокоды — музыкальный план для DiT — и может заполнить метаданные. Выключено: DiT генерирует напрямую по описанию и тексту песни; быстрее и без загрузки LM. Сравните оба режима: LM не гарантирует лучшее следование описанию.", "On: LM creates audio codes, a musical plan for DiT, and can fill in metadata. Off: DiT generates directly from your description and lyrics, without loading LM. Try both: LM does not guarantee better prompt adherence."},

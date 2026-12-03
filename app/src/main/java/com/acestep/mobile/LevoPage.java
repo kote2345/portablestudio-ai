@@ -325,8 +325,8 @@ final class LevoPage extends ContextWrapper {
                 if(new File(LevoService.models(),name).length()!=item.getLong("size"))throw new Exception("Download or import "+name);
                 job.putExtra(keys[k],name);
             }
-            save();host.levoStarted();startForegroundService(job);
-        }catch(Exception e){message(e.toString());}
+            save();job.putExtra("preview_prefix",host.levoStarted(seconds));startForegroundService(job);
+        }catch(Exception e){host.levoFailed();message(e.toString());}
     }
     void save(){
         android.content.SharedPreferences.Editor e=getSharedPreferences("levo-ui",MODE_PRIVATE).edit()
@@ -360,6 +360,7 @@ final class LevoPage extends ContextWrapper {
             updateModels();
             String output=intent.getStringExtra("output");
             if(!active && output!=null && !output.isEmpty())host.levoFinished(output);
+            else if(!active)host.levoFailed();
         }
     };
     void query(){host.startService(new Intent(this,LevoService.class).setAction("query"));}

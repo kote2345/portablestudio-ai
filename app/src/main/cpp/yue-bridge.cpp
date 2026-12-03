@@ -7,9 +7,21 @@
 #include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
+#include "audio-preview.h"
 
 int yue_synth_main(int argc, char ** argv);
 static std::atomic<bool> cancelled{false};
+static AudioPreview preview;
+extern "C" JNIEXPORT void JNICALL
+Java_com_acestep_mobile_YueEngine_setPreviewPath(JNIEnv * env, jclass, jstring path) {
+    const char * value = env->GetStringUTFChars(path, nullptr);
+    if (!value) return;
+    preview.set(value);
+    env->ReleaseStringUTFChars(path, value);
+}
+void yue_android_audio_chunk(const float * left, const float * right, int count, int offset, int total) {
+    if (!cancelled.load()) preview.write(left, right, count, offset, total);
+}
 static std::mutex log_mutex;
 static std::string log_tail;
 bool ace_android_cancel(void *) { return cancelled.load(); }

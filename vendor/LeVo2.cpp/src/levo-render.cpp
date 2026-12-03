@@ -27,6 +27,11 @@
 #include <utility>
 #include <vector>
 
+#if defined(__ANDROID__)
+bool levo_android_preview_enabled() __attribute__((weak));
+void levo_android_audio_chunk(const float *, const float *, int, int, int) __attribute__((weak));
+#endif
+
 namespace levo {
 namespace {
 
@@ -448,6 +453,40 @@ render_result render_tokens_to_audio(const render_config & config,
         timings.vae_load_seconds = elapsed_seconds(vae_load_started);
         reporter.enter(render_stage::decoding_window, 0, latents.windows.size(), 1U);
         const auto vae_started = progress_clock::now();
+        // Publish only samples whose overlap crossfade can no longer change.
+        const auto publish_preview = [&](const renderer_stereo_audio & decoded, std::size_t index,
+                                         std::size_t begin, std::size_t count) {
+#if defined(__ANDROID__)
+            if (!levo_android_preview_enabled || !levo_android_audio_chunk ||
+                !levo_android_preview_enabled()) return;
+            const auto & descriptor = schedule.windows[index];
+            const std::size_t offset = descriptor.output_offset_samples + begin;
+            const std::size_t stable_end = index + 1 < schedule.windows.size() ?
+                std::min(schedule.target_samples, schedule.windows[index + 1].output_offset_samples) :
+                schedule.target_samples;
+            if (offset >= stable_end) return;
+            count = std::min(count, stable_end - offset);
+            const float * left = decoded.left.data() + begin;
+            const float * right = decoded.right.data() + begin;
+            std::vector<float> mixed_left, mixed_right;
+            if (index > 0 && begin < descriptor.overlap_left_samples) {
+                mixed_left.assign(left, left + count);
+                mixed_right.assign(right, right + count);
+                const auto & previous = decoded_windows[index - 1];
+                const std::size_t previous_begin = offset - schedule.windows[index - 1].output_offset_samples;
+                const std::size_t overlap = std::min(count, descriptor.overlap_left_samples - begin);
+                const float denominator = static_cast<float>(descriptor.overlap_left_samples - 1);
+                for (std::size_t i = 0; i < overlap; ++i) {
+                    const float alpha = static_cast<float>(begin + i) / denominator;
+                    mixed_left[i] = previous.left[previous_begin + i] * (1.0f - alpha) + left[i] * alpha;
+                    mixed_right[i] = previous.right[previous_begin + i] * (1.0f - alpha) + right[i] * alpha;
+                }
+                left = mixed_left.data(); right = mixed_right.data();
+            }
+            levo_android_audio_chunk(left, right, static_cast<int>(count), static_cast<int>(offset),
+                                     static_cast<int>(schedule.target_samples));
+#endif
+        };
         for (std::size_t index = 0; index < latents.windows.size(); ++index) {
             reporter.check_cancelled();
             const flow::latent_window & window = latents.windows[index];
@@ -483,12 +522,14 @@ render_result render_tokens_to_audio(const render_config & config,
                     const std::size_t dst = offset * samples, count = (end - offset) * samples;
                     std::copy_n(decoded.audio.data() + src, count, result.left.data() + dst);
                     std::copy_n(decoded.audio.data() + decoded.samples_per_channel + src, count, result.right.data() + dst);
+                    publish_preview(result, index, dst, count);
                     fprintf(stderr,"[LeVo] VAE chunk %zu/%zu\n",chunk + 1,chunks);
                     reporter.update(index, latents.windows.size(), index + 1U, chunk + 1, chunks);
                 }
                 decoded_windows.push_back(std::move(result));
             } else {
                 decoded_windows.push_back(stereo_from_vae(decoder->decode(input, renderer_window_frames, false, config.cancelled)));
+                publish_preview(decoded_windows.back(), index, 0, decoded_windows.back().samples());
             }
             reporter.update(index + 1U, latents.windows.size(), index + 1U);
         }

@@ -6,8 +6,21 @@
 #include <cstdio>
 #include <unistd.h>
 #include "levo.h"
+#include "audio-preview.h"
 
 static std::atomic<bool> cancelled{false};
+static AudioPreview preview;
+extern "C" JNIEXPORT void JNICALL
+Java_com_acestep_mobile_LevoEngine_setPreviewPath(JNIEnv * env, jclass, jstring path) {
+    const char * value=env->GetStringUTFChars(path,nullptr);
+    if(!value)return;
+    preview.set(value);
+    env->ReleaseStringUTFChars(path,value);
+}
+bool levo_android_preview_enabled() { return preview.enabled(); }
+void levo_android_audio_chunk(const float * left,const float * right,int count,int offset,int total) {
+    if(!cancelled.load())preview.write(left,right,count,offset,total);
+}
 static std::mutex lock;
 static std::string status;
 static std::chrono::steady_clock::time_point lastLog;

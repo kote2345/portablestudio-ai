@@ -488,6 +488,9 @@ static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, floa
 // Default chunk=256/overlap=64 matches reference code. Larger chunks (e.g. 1024)
 // reduce tile count and improve throughput; adjust chunk/overlap to tune.
 // Returns T_audio (total samples per channel) or -1 on error.
+#ifdef ACE_ANDROID
+void ace_android_audio_chunk(const float *, const float *, int, int, int) __attribute__((weak));
+#endif
 static int vae_ggml_decode_tiled(VAEGGML *     m,
                                  const float * latent,     // [T_latent, 64] flat time-major (DiT output layout)
                                  int           T_latent,
@@ -504,7 +507,11 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
 
     // Short sequence: decode directly
     if (T_latent <= chunk_size) {
-        return vae_ggml_decode(m, latent, T_latent, audio_out, max_T_audio);
+        int n = vae_ggml_decode(m, latent, T_latent, audio_out, max_T_audio);
+#ifdef ACE_ANDROID
+        if (n > 0 && ace_android_audio_chunk) ace_android_audio_chunk(audio_out, audio_out + n, n, 0, n);
+#endif
+        return n;
     }
 
     int stride    = chunk_size - 2 * overlap;
@@ -576,6 +583,11 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
                                 core_len * sizeof(float));
         ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + audio_write_pos,
                                 (tile_T + trim_start) * sizeof(float), core_len * sizeof(float));
+#ifdef ACE_ANDROID
+        if (ace_android_audio_chunk)
+            ace_android_audio_chunk(audio_out + audio_write_pos,
+                                    audio_out + max_T_audio + audio_write_pos, core_len, audio_write_pos, max_T_audio);
+#endif
         audio_write_pos += core_len;
     }
 

@@ -6,6 +6,7 @@ final class LevoEngine {
                              String output,String logPath,int seconds,int steps,long seed,float cfg,float flowCfg,float temperature,int threads,
                              boolean npu,String npuPath);
     static native void cancel();
+    static native void setPreviewPath(String path);
     static native String status();
     static native String smoke();
 }

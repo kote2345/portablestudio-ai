@@ -135,11 +135,15 @@ public final class LevoService extends Service {
                     int threads=intent.getIntExtra("cpu_threads",1);
                     String npuPath=npu?prepareNpuLibraries():"";
                     generating=true;
-                    String error=LevoEngine.run(new File(models(),names[0]).getPath(),new File(models(),names[1]).getPath(),
+                    String previewPrefix=intent.getStringExtra("preview_prefix");
+                    LevoEngine.setPreviewPath(previewPrefix==null?"":previewPrefix);
+                    String error;
+                    try { error=LevoEngine.run(new File(models(),names[0]).getPath(),new File(models(),names[1]).getPath(),
                         new File(models(),names[2]).getPath(),intent.getStringExtra("caption"),intent.getStringExtra("lyrics"),
                         audio.getPath(),logFile.getPath(),seconds,steps,intent.getLongExtra("seed",0),
                         intent.getFloatExtra("cfg_scale",1f),intent.getFloatExtra("flow_cfg_scale",1f),
                         intent.getFloatExtra("temperature",0.9f),threads,npu,npuPath);
+                    } finally { LevoEngine.setPreviewPath(""); }
                     generating=false;
                     if(!error.isEmpty())throw new IOException(error);
                     JSONObject meta=new JSONObject().put("family","LeVo 2").put("backend",npu?"HTP0":"CPU")

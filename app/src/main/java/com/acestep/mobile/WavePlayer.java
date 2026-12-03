@@ -11,7 +11,7 @@ import java.nio.*;
 import java.util.Locale;
 import java.util.concurrent.*;
 
-/** Shared inline player. Waveform analysis never runs on the UI thread. */
+/** Shared player for saved files and growing previews. Audio analysis stays off the UI thread. */
 final class WavePlayer extends LinearLayout {
     private static final ExecutorService ANALYSIS = Executors.newFixedThreadPool(2);
     private static WavePlayer active;
@@ -23,6 +23,12 @@ final class WavePlayer extends LinearLayout {
     private int duration, pendingSeek, version;
     private boolean prepared, detached;
     private Future<?> analysis;
+    private GrowingPcmAudio growing;
+    private File previewFile, finalFile;
+    private boolean previewFinished;
+    private long readyFrames, previewPosition, previewTotal;
+    private final AudioManager audioManager;
+    private AudioFocusRequest focus;
     private static final int BINS = 160;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -34,31 +40,39 @@ final class WavePlayer extends LinearLayout {
     };
     WavePlayer(Context context) {
         super(context); setOrientation(VERTICAL);
+        audioManager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         setPadding(dp(12),dp(12),dp(12),dp(12));
         setBackground(StudioUi.surface(context,StudioUi.BG,16,true));
         LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL);
-        play = control("▶", UiText.pick(context,"Воспроизведение / пауза","Play / pause"));
-        stop = control("■", UiText.pick(context,"Остановить","Stop"));
-        row.addView(play,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        play = control("▶\n"+UiText.pick(context,"Слушать","Play"),
+            UiText.pick(context,"Воспроизведение / пауза","Play / pause"), StudioUi.ACCENT);
+        stop = control("■\n"+UiText.pick(context,"Стоп","Stop"),
+            UiText.pick(context,"Остановить","Stop"), StudioUi.MUTED);
+        row.addView(play,new LinearLayout.LayoutParams(dp(64),dp(52)));
         wave = new Wave(context);
-        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0,dp(52),1); wp.leftMargin=dp(10); wp.rightMargin=dp(8);
-        row.addView(wave,wp); row.addView(stop,new LinearLayout.LayoutParams(dp(44),dp(48)));
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0,dp(52),1);
+        row.addView(wave,wp); row.addView(stop,new LinearLayout.LayoutParams(dp(56),dp(52)));
         addView(row);
         time = new TextView(context); time.setTextColor(StudioUi.MUTED); time.setTextSize(12);
-        time.setPadding(dp(58),dp(4),0,0); addView(time); update(0);
+        addView(time); update(0);
         play.setOnClickListener(v -> toggle());
         stop.setOnClickListener(v -> stopPlayback());
     }
     private int dp(float value) { return StudioUi.dp(getContext(),value); }
-    private TextView control(String label, String description) {
-        TextView v = new TextView(getContext()); v.setText(label); v.setTextSize(20);
-        v.setTextColor(Color.rgb(139,190,255)); v.setGravity(Gravity.CENTER);
-        v.setContentDescription(description); v.setBackground(StudioUi.surface(getContext(),StudioUi.PANEL,24,false));
+    private TextView control(String label, String description, int color) {
+        TextView v = new TextView(getContext()); v.setText(label); v.setTextSize(13);
+        v.setTextColor(color); v.setGravity(Gravity.CENTER);
+        v.setContentDescription(description);
         return v;
+    }
+    private void showPlaying(boolean playing) {
+        play.setText((playing ? "Ⅱ\n" : "▶\n") +
+            UiText.pick(getContext(),playing ? "Пауза" : "Слушать",playing ? "Pause" : "Play"));
     }
     void setFile(File next) {
         if (next != null && next.equals(file)) return;
-        release(); file=next; duration=0; pendingSeek=0; wave.peaks=null; wave.invalidate();
+        release(); growing=null; previewFile=null; finalFile=null;
+        file=next; duration=0; pendingSeek=0; wave.peaks=null; wave.ready=1; wave.invalidate();
         int token=++version;
         if(analysis!=null)analysis.cancel(true);
         play.setEnabled(next!=null && next.isFile()); stop.setEnabled(play.isEnabled());
@@ -80,68 +94,184 @@ final class WavePlayer extends LinearLayout {
             });
         });
     }
+    void setGrowingFile(File source, int seconds) {
+        release();
+        if (analysis != null) analysis.cancel(true);
+        file = null; previewFile = source; finalFile = null; previewFinished = false;
+        readyFrames = previewPosition = 0;
+        previewTotal = Math.max(1L, seconds * (long) GrowingPcmAudio.RATE);
+        duration = seconds * 1000; pendingSeek = 0;
+        wave.peaks = null; wave.ready = 0;
+        play.setEnabled(true); stop.setEnabled(true);
+        startGrowing();
+        update(0);
+    }
+    private void startGrowing() {
+        final int token = ++version;
+        growing = new GrowingPcmAudio(previewFile, Math.max(1, duration / 1000), BINS, handler,
+            new GrowingPcmAudio.Listener() {
+                @Override public void update(float[] peaks, long total, long ready, long at) {
+                    if (token != version || detached) return;
+                    previewTotal = total; readyFrames = ready; previewPosition = at;
+                    duration = (int) (total * 1000 / GrowingPcmAudio.RATE);
+                    wave.peaks = peaks; wave.ready = Math.min(1, ready / (float) total);
+                    WavePlayer.this.update((int) (at * 1000 / GrowingPcmAudio.RATE));
+                    if (ready > 0 && at >= ready && (previewFinished || ready >= total))
+                        pausePlayback();
+                }
+                @Override public void failed() {
+                    if (token != version || detached) return;
+                    pausePlayback();
+                    time.setText(UiText.pick(getContext(), "Предпрослушивание недоступно", "Preview unavailable"));
+                }
+            });
+        if (previewFinished) growing.finish();
+    }
+    void finishPreview(boolean success) {
+        previewFinished = true;
+        if (growing != null) growing.finish();
+        if (!success) release();
+    }
+    void setFinalFile(File result) {
+        if (growing == null || finalFile != null) return;
+        finalFile = result;
+        if (!growing.isPlaying()) useFinalFile();
+    }
+    private void useFinalFile() {
+        if (finalFile == null) return;
+        File result = finalFile;
+        int at = previewPosition >= readyFrames ? 0 :
+            (int) (previewPosition * 1000 / GrowingPcmAudio.RATE);
+        setFile(result);
+        setPosition(at);
+    }
     private void toggle() {
+        if (growing != null) {
+            if (growing.isPlaying()) pausePlayback();
+            else if (claim()) {
+                if (previewPosition >= readyFrames && (previewFinished || readyFrames >= previewTotal))
+                    growing.seek(0);
+                growing.play(); showPlaying(true);
+            }
+            return;
+        }
         if(file==null)return;
         if(media!=null && !prepared)return;
         if(media!=null) {
-            if(media.isPlaying()) { media.pause(); play.setText("▶"); }
-            else { claim(); media.start(); play.setText("Ⅱ"); }
+            if(media.isPlaying()) pausePlayback();
+            else if (claim()) { media.start(); showPlaying(true); handler.post(tick); }
             return;
         }
-        claim();
+        if (!claim()) return;
         try {
             media=new MediaPlayer(); media.setDataSource(file.getPath());
             media.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
-            play.setText("…");
+            play.setText("…\n"+UiText.pick(getContext(),"Загрузка","Loading"));
             media.setOnPreparedListener(p -> {
                 if(p!=media)return;
-                prepared=true; duration=p.getDuration(); p.seekTo(pendingSeek); p.start();
-                play.setText("Ⅱ"); handler.post(tick);
+                prepared=true; duration=p.getDuration(); p.seekTo(pendingSeek);
+                if (active == this) { p.start(); showPlaying(true); handler.post(tick); }
             });
             media.setOnCompletionListener(p -> { stopPlayback(); });
             media.setOnErrorListener((p,w,e) -> { error(); return true; });
             media.prepareAsync();
         } catch(Exception e) { error(); }
     }
-    private void claim() { if(active!=null && active!=this)active.release(); active=this; }
+    private boolean claim() {
+        if (active == this) return true;
+        focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setOnAudioFocusChangeListener(change -> { if (change < 0) pausePlayback(); }).build();
+        if (audioManager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            focus = null; return false;
+        }
+        if (active != null && active != this) active.pausePlayback();
+        active = this;
+        return true;
+    }
+    private void abandonFocus() {
+        if (active == this) active = null;
+        if (focus != null) { audioManager.abandonAudioFocusRequest(focus); focus = null; }
+    }
+    private void pausePlayback() {
+        handler.removeCallbacks(tick);
+        if (media != null && prepared) {
+            try { media.pause(); pendingSeek = media.getCurrentPosition(); } catch (IllegalStateException ignored) {}
+        }
+        if (growing != null) growing.pause();
+        abandonFocus(); showPlaying(false);
+        if (finalFile != null) useFinalFile();
+    }
     private void error() {
         release();
         Toast.makeText(getContext(),UiText.pick(getContext(),"Не удалось воспроизвести аудио","Could not play audio"),Toast.LENGTH_LONG).show();
     }
     private void update(int position) {
         wave.progress=duration>0 ? Math.max(0,Math.min(1,(float)position/duration)) : 0; wave.invalidate();
-        time.setText(format(position)+" / "+format(duration));
+        time.setText(format(position)+" / "+format(duration)
+            + (growing == null ? "" : " · " + UiText.pick(getContext(),"Готово ","Ready ")
+                + format((int) (readyFrames * 1000 / GrowingPcmAudio.RATE))
+                + (previewFinished || readyFrames >= previewTotal ? "" :
+                    UiText.pick(getContext()," · серое — ещё генерируется"," · gray — still generating"))));
     }
     private static String format(int ms) { int s=Math.max(0,ms)/1000; return String.format(Locale.ROOT,"%d:%02d",s/60,s%60); }
     private void seek(float fraction) {
+        if (growing != null) {
+            growing.seek(Math.min(readyFrames, (long) (previewTotal * Math.max(0, Math.min(1, fraction)))));
+            return;
+        }
         pendingSeek=(int)(duration*Math.max(0,Math.min(1,fraction)));
         if(media!=null && prepared)media.seekTo(pendingSeek);
         update(pendingSeek);
     }
-    private void stopPlayback() { release(); pendingSeek=0; update(0); }
+    void setPosition(int milliseconds) {
+        pendingSeek = Math.max(0, milliseconds);
+        if (media != null && prepared) media.seekTo(pendingSeek);
+        update(pendingSeek);
+    }
+    private void stopPlayback() {
+        if (growing != null) {
+            growing.pause(); growing.seek(0); previewPosition=0;
+            abandonFocus(); showPlaying(false);
+            if (finalFile != null) useFinalFile(); else update(0);
+            return;
+        }
+        release(); pendingSeek=0; update(0);
+    }
     void release() {
         handler.removeCallbacks(tick);
         if(media!=null){media.release();media=null;}
-        prepared=false; if(active==this)active=null;
-        if(play!=null)play.setText("▶");
+        if (growing != null) growing.close();
+        prepared=false; abandonFocus();
+        if(play!=null)showPlaying(false);
     }
-    @Override protected void onAttachedToWindow(){super.onAttachedToWindow();detached=false;}
+    @Override protected void onAttachedToWindow(){
+        super.onAttachedToWindow();detached=false;
+        if (growing != null && growing.isClosed() && !previewFinished) startGrowing();
+    }
     @Override protected void onDetachedFromWindow(){
         detached=true; release(); ++version; if(analysis!=null)analysis.cancel(true); super.onDetachedFromWindow();
     }
     private final class Wave extends View {
-        float[] peaks; float progress; final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        float[] peaks; float progress, ready=1; final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
         Wave(Context c){super(c);setContentDescription(UiText.pick(c,"Позиция воспроизведения","Playback position"));setFocusable(true);}
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             int count=Math.min(BINS,Math.max(1,getWidth()/dp(4)));
             float step=(float)getWidth()/count, center=getHeight()/2f;
+            if (ready < 1) {
+                paint.setColor(Color.rgb(35,38,45));
+                canvas.drawRect(getWidth()*ready,0,getWidth(),getHeight(),paint);
+            }
             paint.setStrokeWidth(Math.max(dp(1),step*.45f)); paint.setStrokeCap(Paint.Cap.ROUND);
             for(int i=0;i<count;i++){
-                float level=peaks==null ? .04f : peaks[Math.min(BINS-1,i*BINS/count)];
-                float height=Math.max(dp(2),level*(getHeight()*.44f));
-                paint.setColor((float)i/count<=progress ? Color.rgb(127,188,255) : Color.rgb(69,83,110));
+                boolean available = (float)i/count < ready;
+                float level=!available || peaks==null ? .02f : peaks[Math.min(BINS-1,i*BINS/count)];
+                float height=Math.max(dp(1),level*(getHeight()*.44f));
+                paint.setColor(!available ? Color.rgb(65,65,70) :
+                    (float)i/count<=progress ? Color.rgb(127,188,255) : Color.rgb(69,110,155));
                 float x=(i+.5f)*step;canvas.drawLine(x,center-height,x,center+height,paint);
             }
         }

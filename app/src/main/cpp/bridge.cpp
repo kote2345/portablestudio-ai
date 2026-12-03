@@ -8,6 +8,10 @@
 #include <cstdio>
 #include <atomic>
 #include <cstdlib>
+#include <cmath>
+#include <algorithm>
+#include <cstdint>
+#include "audio-preview.h"
 #ifdef ACESTEP_HEXAGON
 #include "ggml-hexagon.h"
 #endif
@@ -15,6 +19,22 @@ static std::mutex engine_mutex;
 static std::string adapters_path;
 static std::string source_path;
 static std::string reference_path;
+static AudioPreview preview;
+static std::atomic<bool> cancelled{false};
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_acestep_mobile_Engine_setPreviewPath(JNIEnv * env, jclass, jstring path) {
+    const char * value = env->GetStringUTFChars(path, nullptr);
+    if (!value) return;
+    std::lock_guard<std::mutex> lock(engine_mutex);
+    preview.set(value);
+    env->ReleaseStringUTFChars(path, value);
+}
+
+// Preview only: final output retains its original full-track normalization.
+void ace_android_audio_chunk(const float * left, const float * right, int count, int offset, int total) {
+    if (!cancelled.load()) preview.write(left, right, count, offset, total);
+}
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_acestep_mobile_Engine_setReferencePath(JNIEnv * env, jclass, jstring path) {
@@ -65,7 +85,6 @@ Java_com_acestep_mobile_Engine_setLogPath(JNIEnv * env, jclass, jstring path) {
     log_path = value;
     env->ReleaseStringUTFChars(path, value);
 }
-static std::atomic<bool> cancelled{false};
 bool ace_android_cancel(void *) { return cancelled.load(); }
 
 extern "C" JNIEXPORT void JNICALL
