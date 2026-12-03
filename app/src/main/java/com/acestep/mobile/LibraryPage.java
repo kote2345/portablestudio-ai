@@ -80,6 +80,20 @@ final class LibraryPage extends ContextWrapper {
             return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
         } catch (Exception e) { return new JSONObject(); }
     }
+    private JSONObject yueReplay(File audio) {
+        String path=audio.getPath().replaceFirst("\\.[^.]+$", "")+".json";
+        JSONObject replay=read(new File(path));
+        JSONObject analysis=YueArtifacts.read(audio);
+        try {
+            Iterator<String> keys=analysis.keys();
+            while(keys.hasNext()){
+                String key=keys.next();
+                if(replay.optString(key,"").isEmpty())replay.put(key,analysis.get(key));
+            }
+        }catch(Exception ignored){}
+        return replay.optString("semantic_tokens","").trim().isEmpty() &&
+            replay.optString("abc","").trim().isEmpty() ? null : replay;
+    }
     private void refresh() {
         if(closed)return;
         final int token=++refreshVersion;
@@ -88,7 +102,7 @@ final class LibraryPage extends ContextWrapper {
         players.clear();
         list.removeAllViews(); list.addView(text(t("Загрузка…", "Loading…"), 14));
         worker.execute(() -> {
-            File[] files = root().listFiles(f -> f.isFile() && f.getName().matches("(?i).*\\.(wav|mp3|flac)$"));
+            File[] files = root().listFiles(f -> f.isFile() && f.getName().matches("(?i).*\\.(wav|mp3|flac|vae|nac8|nac4)$"));
             if (files == null) files = new File[0];
             Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
             ArrayList<File> songs = new ArrayList<>();
@@ -97,6 +111,9 @@ final class LibraryPage extends ContextWrapper {
             for (File file : files) {
                 JSONObject meta = metadata(file);
                 String duration = "—";
+                if(file.getName().matches("(?i).*\\.(vae|nac8|nac4)$")) {
+                    songs.add(file);metas.add(meta);durations.add(duration);continue;
+                }
                 MediaMetadataRetriever retriever = new MediaMetadataRetriever();
                 try {
                     retriever.setDataSource(file.getPath());
@@ -117,6 +134,9 @@ final class LibraryPage extends ContextWrapper {
         });
     }
     private void addSong(File audio, JSONObject meta, String duration) {
+        if(audio.getName().matches("(?i).*\\.(vae|nac8|nac4)$")) {
+            addLatent(audio);return;
+        }
         LinearLayout card = StudioUi.card(this);
         String title = meta.optString("title", "").trim().replace('\n', ' ');
         if(title.isEmpty())title=audio.getName();
@@ -140,6 +160,26 @@ final class LibraryPage extends ContextWrapper {
         card.setOnLongClickListener(details); name.setOnLongClickListener(details);
         summary.setOnLongClickListener(details); modelLine.setOnLongClickListener(details); filename.setOnLongClickListener(details);
         card.addView(button(t("Описание и параметры  ›","Prompt & settings  ›"),v -> details(audio,meta)));
+        JSONObject replay=yueReplay(audio);
+        if(replay!=null && (family.equalsIgnoreCase("YuE2") || audio.getName().startsWith("yue2-"))) {
+            LinearLayout.LayoutParams extra=new LinearLayout.LayoutParams(-1,-2);extra.topMargin=dp(10);
+            card.addView(button(t("Партитура и токены  ›","Score & tokens  ›"),
+                v->showYueArtifacts(audio,meta,replay)),extra);
+            File latent=new File(audio.getPath().replaceFirst("\\.[^.]+$", "")+".vae");
+            if(latent.isFile()) {
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(10);
+                card.addView(button(t("Сохранить латенты (.vae)","Export latents (.vae)"),
+                    v->export(latent)),lp);
+                LinearLayout.LayoutParams decodeParams=new LinearLayout.LayoutParams(-1,-2);decodeParams.topMargin=dp(10);
+                card.addView(button(t("Декодировать латенты","Decode latents"),
+                    v->{if(host instanceof MainActivity)((MainActivity)host).decodeYueLatents(latent);}),decodeParams);
+            }
+        }
+        if(family.equalsIgnoreCase("YuE2")) {
+            LinearLayout.LayoutParams toolsParams=new LinearLayout.LayoutParams(-1,-2);toolsParams.topMargin=dp(10);
+            card.addView(button(t("Кавер, токенизация и латенты","Cover, tokenization & latents"),
+                v->{if(host instanceof MainActivity)((MainActivity)host).openYueAudioTools(audio);}),toolsParams);
+        }
         WavePlayer audioPlayer=new WavePlayer(this);
         LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(-1,-2);pp.topMargin=dp(12);
         card.addView(audioPlayer,pp);audioPlayer.setFile(audio);players.add(audioPlayer);
@@ -153,6 +193,7 @@ final class LibraryPage extends ContextWrapper {
                 if (!audio.delete()) Toast.makeText(this, t("Не удалось удалить файл", "Could not delete file"), Toast.LENGTH_LONG).show();
                 else {
                     new File(audio.getPath() + ".meta.json").delete();
+                    YueArtifacts.path(audio).delete();
                     if (getSharedPreferences("tracks", 0).getString("last", "").equals(audio.getPath()))
                         getSharedPreferences("tracks", 0).edit().remove("last").apply();
                 }
@@ -165,6 +206,108 @@ final class LibraryPage extends ContextWrapper {
         card.addView(actions);
         LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2); cp.bottomMargin=dp(14);
         list.addView(card,cp);
+    }
+    private void addLatent(File file) {
+        LinearLayout card=StudioUi.card(this);
+        TextView name=text(file.getName(),16);name.setTypeface(null,android.graphics.Typeface.BOLD);
+        card.addView(name);
+        TextView description=text(t("Латенты YuE2","YuE2 latents")+
+            String.format(Locale.ROOT," · %.1f MB",file.length()/1048576.0),13);
+        description.setTextColor(StudioUi.PAGE_MUTED);card.addView(description);
+        LinearLayout.LayoutParams decodeParams=new LinearLayout.LayoutParams(-1,-2);decodeParams.topMargin=dp(12);
+        card.addView(button(t("Декодировать в аудио","Decode to audio"),v->{
+            if(host instanceof MainActivity)((MainActivity)host).decodeYueLatents(file);
+        }),decodeParams);
+        LinearLayout.LayoutParams exportParams=new LinearLayout.LayoutParams(-1,-2);exportParams.topMargin=dp(8);
+        card.addView(button(t("Сохранить в Downloads","Save to Downloads"),v->export(file)),exportParams);
+        LinearLayout.LayoutParams deleteParams=new LinearLayout.LayoutParams(-1,-2);deleteParams.topMargin=dp(8);
+        card.addView(button(t("Удалить","Delete"),v->new AlertDialog.Builder(this)
+            .setTitle(t("Удалить латенты?","Delete latents?")).setMessage(file.getName())
+            .setNegativeButton(android.R.string.cancel,null)
+            .setPositiveButton(t("Удалить","Delete"),(d,w)->{
+                if(!file.delete())Toast.makeText(this,t("Не удалось удалить файл","Could not delete file"),Toast.LENGTH_LONG).show();
+                refresh();
+            }).show()),deleteParams);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);params.bottomMargin=dp(14);
+        list.addView(card,params);
+    }
+    private void showYueArtifacts(File audio,JSONObject metadata,JSONObject replay) {
+        LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);
+        final Dialog[] dialog={null};
+        String abc=replay.optString("abc","");
+        String tokens=replay.optString("semantic_tokens","");
+        detailSection(panel,t("Партитура ABC","ABC score"),
+            abc.isEmpty()?t("Партитура отсутствует","No score available"):abc);
+        if(!abc.isEmpty()){
+            panel.addView(button(t("Показать ноты","View music notation"),v->ScorePreview.show(host,abc)));
+            TextView spacer=new TextView(this);
+            panel.addView(spacer,new LinearLayout.LayoutParams(1,dp(8)));
+        }
+        int count=tokens.isEmpty()?0:tokens.split(",").length;
+        detailSection(panel,t("Семантические токены","Semantic tokens"),
+            t("Количество: ","Count: ")+count);
+        panel.addView(button(t("Копировать партитуру","Copy score"),v -> copyText("ABC",abc)));
+        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,-2);cp.topMargin=dp(8);
+        panel.addView(button(t("Копировать токены","Copy tokens"),v -> copyText("YuE2 tokens",tokens)),cp);
+        LinearLayout.LayoutParams replayParams=new LinearLayout.LayoutParams(-1,-2);replayParams.topMargin=dp(8);
+        File requestFile=new File(audio.getPath().replaceFirst("\\.[^.]+$", "")+".json");
+        if(requestFile.isFile())panel.addView(button(t("Сохранить параметры повтора (JSON)","Export replay request (JSON)"),
+            v->export(requestFile)),replayParams);
+        for(String extension:new String[]{".abc",".csv"}) {
+            File artifact=new File(audio.getPath().replaceFirst("\\.[^.]+$", "")+extension);
+            if(!artifact.isFile())continue;
+            LinearLayout.LayoutParams artifactParams=new LinearLayout.LayoutParams(-1,-2);artifactParams.topMargin=dp(8);
+            panel.addView(button(extension.equals(".abc")?t("Сохранить партитуру ABC","Export ABC score"):
+                t("Сохранить токены CSV","Export tokens CSV"),v->export(artifact)),artifactParams);
+        }
+        LinearLayout.LayoutParams scoreParams=new LinearLayout.LayoutParams(-1,-2);scoreParams.topMargin=dp(8);
+        panel.addView(button(t("Редактировать партитуру и создать новую песню","Edit score and create a new song"),v->{
+            try {
+                JSONObject merged=new JSONObject(metadata.toString());
+                merged.put("family","YuE2").put("abc",abc).put("semantic_tokens","").put("source_tokens","")
+                    .put("lm_batch_size",1).put("synth_batch_size",1);
+                if(merged.optString("cot","full").equals("off"))merged.put("cot","full");
+                if(host instanceof MainActivity && ((MainActivity)host).restoreSong(merged))
+                    if(dialog[0]!=null)dialog[0].dismiss();
+            }catch(Exception e){Toast.makeText(this,t("Не удалось загрузить партитуру","Could not load score"),Toast.LENGTH_LONG).show();}
+        }),scoreParams);
+        LinearLayout.LayoutParams sourceParams=new LinearLayout.LayoutParams(-1,-2);sourceParams.topMargin=dp(8);
+        TextView continueButton=button(t("Продолжить эту песню","Continue this song"),v->{
+            if(host instanceof MainActivity) {
+                if(dialog[0]!=null)dialog[0].dismiss();
+                ((MainActivity)host).continueYueSong(tokens,audio);
+            }
+        });
+        continueButton.setEnabled(!tokens.isEmpty());continueButton.setAlpha(tokens.isEmpty()?.35f:1f);
+        panel.addView(continueButton,sourceParams);
+        TextView render=button(t("Повторить рендер с этими токенами","Render again with these tokens"),v -> {
+            try {
+                JSONObject merged=new JSONObject(metadata.toString());
+                Iterator<String> keys=replay.keys();
+                while(keys.hasNext()){String key=keys.next();merged.put(key,replay.get(key));}
+                merged.put("family","YuE2");
+                // A replay JSON represents exactly one output, regardless of the original batch.
+                merged.put("lm_batch_size",1).put("synth_batch_size",1);
+                if(host instanceof MainActivity && ((MainActivity)host).restoreSong(merged)) {
+                    if(dialog[0]!=null)dialog[0].dismiss();
+                    Toast.makeText(this,t("Токены загружены. Можно изменить шаги и seed звука.",
+                        "Tokens loaded. You can change the steps and audio seed."),Toast.LENGTH_LONG).show();
+                }
+            } catch(Exception e) {
+                Toast.makeText(this,t("Не удалось загрузить токены","Could not load tokens"),Toast.LENGTH_LONG).show();
+            }
+        });
+        render.setEnabled(!tokens.isEmpty());
+        render.setAlpha(tokens.isEmpty()?.35f:1f);
+        dialog[0]=StudioUi.showPanel(host,t("Партитура и токены YuE2","YuE2 score & tokens"),panel,render);
+    }
+    private void copyText(String label,String value) {
+        if(value.isEmpty()) {
+            Toast.makeText(this,t("Нет данных для копирования","Nothing to copy"),Toast.LENGTH_SHORT).show();return;
+        }
+        ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE))
+            .setPrimaryClip(ClipData.newPlainText(label,value));
+        Toast.makeText(this,t("Скопировано","Copied"),Toast.LENGTH_SHORT).show();
     }
     private void details(File audio, JSONObject meta) {
         StringBuilder settings = new StringBuilder();
@@ -205,7 +348,12 @@ final class LibraryPage extends ContextWrapper {
                 if (Build.VERSION.SDK_INT >= 29) {
                     ContentValues values = new ContentValues();
                     values.put(MediaStore.MediaColumns.DISPLAY_NAME, exportName(audio,metadata(audio)));
-                    values.put(MediaStore.MediaColumns.MIME_TYPE, audio.getName().endsWith(".mp3") ? "audio/mpeg" : "audio/wav");
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, audio.getName().endsWith(".mp3") ? "audio/mpeg" :
+                        audio.getName().endsWith(".flac") ? "audio/flac" :
+                        audio.getName().endsWith(".json") ? "application/json" :
+                        audio.getName().endsWith(".csv") ? "text/csv" :
+                        audio.getName().endsWith(".abc") ? "text/plain" :
+                        audio.getName().matches("(?i).*\\.(vae|nac8|nac4)$") ? "application/octet-stream" : "audio/wav");
                     values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + StoragePaths.FOLDER);
                     values.put(MediaStore.MediaColumns.IS_PENDING, 1);
                     uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);

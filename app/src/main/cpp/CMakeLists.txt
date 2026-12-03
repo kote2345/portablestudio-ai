@@ -114,8 +114,19 @@ target_link_libraries(acestep PRIVATE acestep-core ggml log)
 set(YUE "${CMAKE_CURRENT_LIST_DIR}/../../../../vendor/yue2.cpp")
 if(EXISTS "${YUE}/tools/yue-synth.cpp")
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/yue-version/version.h" "#define YUE2_VERSION \"android-e646d52\"\n")
-    add_library(yueengine SHARED yue-bridge.cpp
-        "${YUE}/tools/yue-synth.cpp" "${YUE}/src/request.cpp" "${YUE}/src/model-store.cpp")
+    foreach(tool yue-tokenize yue-transcribe neural-codec yue-plan)
+        string(REPLACE "-" "_" tool_symbol "${tool}")
+        add_library(${tool}-cli OBJECT "${YUE}/tools/${tool}.cpp")
+        target_compile_definitions(${tool}-cli PRIVATE "main=${tool_symbol}_main" YUE_ANDROID
+            "mp3dec_init=${tool_symbol}_mp3dec_init"
+            "mp3dec_decode_frame=${tool_symbol}_mp3dec_decode_frame")
+        target_include_directories(${tool}-cli PRIVATE "${YUE}/src" "${YUE}"
+            "${YUE}/vendor/yyjson" "${CMAKE_CURRENT_BINARY_DIR}/yue-version" "${UPSTREAM}/ggml/include")
+    endforeach()
+    add_library(yueengine SHARED yue-bridge.cpp flac-input.cpp
+        "${YUE}/tools/yue-synth.cpp" "${YUE}/src/request.cpp" "${YUE}/src/model-store.cpp"
+        $<TARGET_OBJECTS:yue-tokenize-cli> $<TARGET_OBJECTS:yue-transcribe-cli> $<TARGET_OBJECTS:neural-codec-cli>
+        $<TARGET_OBJECTS:yue-plan-cli>)
     set_source_files_properties("${YUE}/tools/yue-synth.cpp" PROPERTIES COMPILE_DEFINITIONS "main=yue_synth_main;YUE_ANDROID")
     target_include_directories(yueengine PRIVATE "${YUE}/src" "${YUE}" "${YUE}/vendor/yyjson"
         "${CMAKE_CURRENT_BINARY_DIR}/yue-version" "${UPSTREAM}/ggml/include")

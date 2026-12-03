@@ -12,6 +12,17 @@
 #include <cstring>
 #include <thread>
 
+#if defined(YUE_ANDROID)
+extern bool ace_android_cancel(void *) __attribute__((weak));
+#endif
+static bool yue_task_cancelled() {
+#if defined(YUE_ANDROID)
+    return ace_android_cancel && ace_android_cancel(nullptr);
+#else
+    return false;
+#endif
+}
+
 struct BackendPair {
     ggml_backend_t backend;
     ggml_backend_t cpu_backend;

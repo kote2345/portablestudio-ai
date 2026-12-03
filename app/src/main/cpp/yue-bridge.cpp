@@ -10,6 +10,11 @@
 #include "audio-preview.h"
 
 int yue_synth_main(int argc, char ** argv);
+int yue_tokenize_main(int argc, char ** argv);
+int yue_transcribe_main(int argc, char ** argv);
+int neural_codec_main(int argc, char ** argv);
+int yue_plan_main(int argc, char ** argv);
+void yue_android_release_models();
 static std::atomic<bool> cancelled{false};
 static AudioPreview preview;
 extern "C" JNIEXPORT void JNICALL
@@ -23,6 +28,7 @@ void yue_android_audio_chunk(const float * left, const float * right, int count,
     if (!cancelled.load()) preview.write(left, right, count, offset, total);
 }
 static std::mutex log_mutex;
+static std::mutex operation_mutex;
 static std::string log_tail;
 bool ace_android_cancel(void *) { return cancelled.load(); }
 extern "C" JNIEXPORT void JNICALL
@@ -38,10 +44,23 @@ Java_com_acestep_mobile_YueEngine_logTail(JNIEnv * env, jclass) {
     return env->NewStringUTF(log_tail.c_str());
 }
 extern "C" JNIEXPORT jint JNICALL
-Java_com_acestep_mobile_YueEngine_run(JNIEnv * env, jclass, jobjectArray argv, jstring logPath) {
+Java_com_acestep_mobile_YueEngine_runTool(JNIEnv * env, jclass, jstring tool, jobjectArray argv, jstring logPath) {
+    std::lock_guard<std::mutex> operation(operation_mutex);
     cancelled.store(false);
+    const char * name = env->GetStringUTFChars(tool, nullptr);
+    if (!name) return -1;
+    std::string mode(name);
+    env->ReleaseStringUTFChars(tool, name);
+    if (mode != "synth") yue_android_release_models();
+    if (mode == "unload") return 0;
+    int (*entry)(int, char **) = mode == "synth" ? yue_synth_main :
+        mode == "tokenize" ? yue_tokenize_main :
+        mode == "transcribe" ? yue_transcribe_main :
+        mode == "codec" ? neural_codec_main :
+        mode == "plan" ? yue_plan_main : nullptr;
+    if (!entry) return -1;
     std::vector<std::string> args;
-    args.emplace_back("yue-synth");
+    args.emplace_back(mode);
     for (jsize i=0; i<env->GetArrayLength(argv); ++i) {
         auto value = static_cast<jstring>(env->GetObjectArrayElement(argv,i));
         if (!value) return -1;
@@ -88,11 +107,20 @@ Java_com_acestep_mobile_YueEngine_run(JNIEnv * env, jclass, jobjectArray argv, j
         }
     }
     int result=-1;
-    try { result=yue_synth_main(static_cast<int>(ptrs.size()),ptrs.data()); }
+    try { result=entry(static_cast<int>(ptrs.size()),ptrs.data()); }
     catch(const std::exception & e) { fprintf(stderr,"YuE2 error: %s\n",e.what()); }
     catch(...) { fprintf(stderr,"YuE2 unknown native error\n"); }
     fflush(stderr);
     if(saved>=0){dup2(saved,STDERR_FILENO);close(saved);}
     if(reader.joinable())reader.join();
+    return result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_acestep_mobile_YueEngine_run(JNIEnv * env, jclass cls, jobjectArray argv, jstring logPath) {
+    jstring tool = env->NewStringUTF("synth");
+    if (!tool) return -1;
+    jint result = Java_com_acestep_mobile_YueEngine_runTool(env, cls, tool, argv, logPath);
+    env->DeleteLocalRef(tool);
     return result;
 }

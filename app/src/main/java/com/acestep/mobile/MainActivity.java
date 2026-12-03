@@ -28,6 +28,8 @@ public class MainActivity extends Activity {
     private static final int PICK_LORA = 22;
     private static final int PICK_ACE_AUDIO = 23;
     private static final int PICK_ACE_REFERENCE = 24;
+    private YueAudioTools yueAudioTools;
+    private TextView yueAudioToolsButton;
     private static final int GENERATION_SECTION_GAP_DP = 12;
     private int importKind = -1;
     private boolean importYue;
@@ -56,6 +58,9 @@ public class MainActivity extends Activity {
             String name=intent.getStringExtra("name"),progress=intent.getStringExtra("progress");
             if(name==null)return;
             boolean done=intent.getBooleanExtra("done",false);
+            if(yueAudioTools!=null)yueAudioTools.updateDownloadProgress();
+            updateYueAudioToolsButton();
+            if(yuePairRefresh!=null)yuePairRefresh.run();
             if(downloadInfo!=null && name.equals(downloadInfoName))downloadInfo.setText(progress);
             if(done){
                 if(downloadInfo!=null && name.equals(downloadInfoName) && downloadInfo.getParent() instanceof LinearLayout)
@@ -66,6 +71,7 @@ public class MainActivity extends Activity {
             }else showDownloadProgress(name,progress);
         }
     };
+    private Runnable yuePairRefresh;
     private MediaPlayer player;
     private TextView trackButton;
     private WavePlayer lastPlayer;
@@ -126,6 +132,10 @@ public class MainActivity extends Activity {
     private Spinner aceKey, aceLanguage, aceTimeSignature;
     private Spinner aceLora,yueLora;
     private final org.json.JSONArray yueExtraLoras=new org.json.JSONArray();
+    private CheckBox yueSaveLatents;
+    private EditText yueMaxSeq,yueVaeCore,yueVaeHalo;
+    private CheckBox yueNoFlash,yueClamp;
+    private CheckBox yueKeepLoaded;
     private LinearLayout yueLoraStack;
     private EditText aceLoraScale,yueLoraScale;
     private boolean importingYueLora, updatingLora;
@@ -304,7 +314,7 @@ public class MainActivity extends Activity {
     private boolean requireStorage() {
         if (storageReady && hasStorageAccess()) return true;
         if (!hasStorageAccess()) requestStorage();
-        else Toast.makeText(this, "Дождитесь переноса данных", Toast.LENGTH_LONG).show();
+        else Toast.makeText(this, UiText.pick(this,"Дождитесь переноса данных","Wait for the data transfer to finish"), Toast.LENGTH_LONG).show();
         return false;
     }
     private Models.Item[] catalog = Models.ITEMS.clone();
@@ -447,6 +457,13 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences.Editor editor=getSharedPreferences("yue_settings",MODE_PRIVATE).edit();
         editor.putString("output_format",(String)yueOutput.getSelectedItem()).putString("mp3_bitrate",yueBitrate.getText().toString());
         editor.putString("synth_batch_size",yueBatch.getText().toString());
+        if(yueSaveLatents!=null)editor.putBoolean("save_latents",yueSaveLatents.isChecked());
+        if(yueMaxSeq!=null)editor.putString("max_seq",yueMaxSeq.getText().toString())
+            .putString("vae_core",yueVaeCore.getText().toString())
+            .putString("vae_halo",yueVaeHalo.getText().toString());
+        if(yueNoFlash!=null)editor.putBoolean("no_flash",yueNoFlash.isChecked())
+            .putBoolean("clamp_fp16",yueClamp.isChecked());
+        if(yueKeepLoaded!=null)editor.putBoolean("keep_loaded",yueKeepLoaded.isChecked());
         editor.putString("lm_batch_size",yueLmBatch.getText().toString());
         editor.putString("peak_clip",yuePeakClip.getText().toString())
             .putString("semantic_tokens",yueSemanticTokens.getText().toString())
@@ -487,7 +504,7 @@ public class MainActivity extends Activity {
         if(yue) {
             yueTitle.setText(meta.optString("title",""));yueStyle.setText(meta.optString("style",meta.optString("caption","")));
             yueLyrics.setText(meta.optString("lyrics",""));
-            if(meta.has("duration"))yueDuration.setText(meta.optString("duration"));
+            if(meta.has("duration"))yueDuration.setText(String.valueOf((int)Math.ceil(meta.optDouble("duration",30))));
             if(meta.has("steps"))yueSteps.setText(meta.optString("steps"));
             if(meta.has("seed"))yueSeed.setText(meta.optString("seed"));
             if(meta.has("lm_seed"))yueLmSeed.setText(meta.optString("lm_seed"));
@@ -518,6 +535,15 @@ public class MainActivity extends Activity {
             renderYueLoraStack();saveYueLoraStack();
             String cot=meta.optString("cot","full");yueCot.setSelection(cot.equals("melody")?1:cot.equals("off")?2:0);
             yuePeakClip.setText(meta.optString("peak_clip","10"));
+            yueMaxSeq.setText(meta.optString("max_seq","0"));
+            yueVaeCore.setText(meta.optString("vae_core","0"));
+            yueVaeHalo.setText(meta.optString("vae_halo","16"));
+            yueNoFlash.setChecked(meta.optBoolean("no_flash",false));
+            yueClamp.setChecked(meta.optBoolean("clamp_fp16",false));
+            yueSaveLatents.setChecked(meta.optBoolean("save_latents",false));
+            yueKeepLoaded.setChecked(meta.optBoolean("keep_loaded",false));
+            yueLmBatch.setText(meta.optString("lm_batch_size","1"));
+            yueBatch.setText(meta.optString("synth_batch_size","1"));
             yueSemanticTokens.setText(meta.optString("semantic_tokens",""));
             yueSourceTokens.setText(meta.optString("source_tokens",""));
             yueSourceStart.setText(meta.optString("source_start","0"));
@@ -647,7 +673,11 @@ public class MainActivity extends Activity {
         updateYueModels();
     }
     private void generateYue() {
-        if(!requireStorage() || busy || GenerationService.active)return;
+        if(!requireStorage())return;
+        if(busy || GenerationService.active){
+            Toast.makeText(this,UiText.pick(this,"Дождитесь завершения текущей задачи","Wait for the current task to finish"),Toast.LENGTH_LONG).show();
+            return;
+        }
         String style=yueStyle.getText().toString().trim(), words=yueLyrics.getText().toString().trim();
         final String songTitle=yueTitle.getText().toString().trim();
         final String semanticTokens=yueSemanticTokens.getText().toString().trim(),sourceTokens=yueSourceTokens.getText().toString().trim();
@@ -659,8 +689,7 @@ public class MainActivity extends Activity {
             if(peakClip<0 || peakClip>999 || !Double.isFinite(sourceStart) || !Double.isFinite(sourceEnd) ||
                 sourceStart<0 || (sourceEnd!=-1 && sourceEnd<=sourceStart) ||
                 (!semanticTokens.isEmpty() && !sourceTokens.isEmpty()) ||
-                (!semanticTokens.isEmpty() && !semanticTokens.matches("\\d+(\\s*,\\s*\\d+)*")) ||
-                (!sourceTokens.isEmpty() && !sourceTokens.matches("\\d+(\\s*,\\s*\\d+)*")))throw new IllegalArgumentException();
+                !validYueTokens(semanticTokens) || !validYueTokens(sourceTokens))throw new IllegalArgumentException();
         }catch(Exception e){showError("YuE2",UiText.pick(this,"Проверьте токены, границы источника и peak clip","Check tokens, source range and peak clip"));return;}
         final String outputFormat=(String)yueOutput.getSelectedItem();
         final int bitrate;
@@ -670,8 +699,8 @@ public class MainActivity extends Activity {
         try{batch=Integer.parseInt(yueBatch.getText().toString().trim());if(batch<1 || batch>9)throw new IllegalArgumentException();}
         catch(Exception e){yueBatch.setError("1–9");return;}
         final int lmBatch;
-        try{lmBatch=Integer.parseInt(yueLmBatch.getText().toString().trim());if(lmBatch<1 || lmBatch>9 || lmBatch*batch>9)throw new IllegalArgumentException();}
-        catch(Exception e){yueLmBatch.setError(UiText.pick(this,"1–9; всего не более 9 треков","1–9; at most 9 tracks total"));return;}
+        try{lmBatch=Integer.parseInt(yueLmBatch.getText().toString().trim());if(lmBatch<1 || lmBatch>9)throw new IllegalArgumentException();}
+        catch(Exception e){yueLmBatch.setError("1–9");return;}
         if(lmBatch>1 && (!semanticTokens.isEmpty() || !sourceTokens.isEmpty())){
             yueLmBatch.setError(UiText.pick(this,"С заданными токенами доступен один план","Supplied tokens allow one LM plan"));return;
         }
@@ -686,8 +715,11 @@ public class MainActivity extends Activity {
             seed=Long.parseLong(yueSeed.getText().toString().trim());
             lmSeed=Long.parseLong(yueLmSeed.getText().toString().trim());
             cfg=Double.parseDouble(yueCfg.getText().toString().trim());
-            if(seconds<1 || seconds>600 || steps<1 || steps>200 || seed < -1 || lmSeed < -1 || !Double.isFinite(cfg) || cfg < -1 || cfg > 100)throw new IllegalArgumentException();
-        }catch(Exception e){showError("Проверьте настройки",UiText.pick(this,"Длительность: 1–600; шаги: 1–200; seed: -1 или больше.","Duration: 1–600; steps: 1–200; seed: -1 or greater."));return;}
+            if(seconds<1 || seconds>Integer.MAX_VALUE/48000 || steps<1 || seed < -1 || lmSeed < -1 ||
+                !Double.isFinite(cfg) || Math.abs(cfg)>Float.MAX_VALUE)throw new IllegalArgumentException();
+        }catch(Exception e){showError("Проверьте настройки",UiText.pick(this,
+            "Длительность: 1–44739 секунд; шаги: от 1; seed: -1 или больше; CFG: конечное число.",
+            "Duration: 1–44739 seconds; steps: at least 1; seed: -1 or greater; CFG: a finite number."));return;}
         final JSONObject[] sampling=new JSONObject[2];
         try {
             for(int stage=0;stage<2;stage++){
@@ -707,6 +739,16 @@ public class MainActivity extends Activity {
         final Models.Item backbone=yueSelected[0],vae=yueSelected[1];
         final String cot=(String)yueCot.getSelectedItem(), device=yueBackend.getSelectedItemPosition()==2?"HTP0":yueBackend.getSelectedItemPosition()==1?"Vulkan0":"CPU";
         final int cpuThreads=yueThreads.getSelectedItemPosition()+1;
+        final int maxSeq,vaeCore,vaeHalo;
+        try {
+            maxSeq=Integer.parseInt(yueMaxSeq.getText().toString().trim());
+            vaeCore=Integer.parseInt(yueVaeCore.getText().toString().trim());
+            vaeHalo=Integer.parseInt(yueVaeHalo.getText().toString().trim());
+            if(maxSeq<0 || vaeCore<0 || vaeHalo<0 || vaeCore>65536 || vaeHalo>65536)
+                throw new IllegalArgumentException();
+        } catch(Exception e) {
+            showError("YuE2",UiText.pick(this,"Проверьте параметры памяти и VAE.","Check memory and VAE settings."));return;
+        }
         final String lora=selectedLora(true);
         final org.json.JSONArray loraStack;
         try{
@@ -728,6 +770,9 @@ public class MainActivity extends Activity {
         final boolean limitedHtp="HTP0".equals(device) && android.os.Build.VERSION.SDK_INT>=31 &&
             "SM8650".equalsIgnoreCase(android.os.Build.SOC_MODEL);
         final String abc=yueAbc.getText().toString();
+        final boolean saveLatents=yueSaveLatents.isChecked();
+        final boolean noFlash=yueNoFlash.isChecked(),clampFp16=yueClamp.isChecked();
+        final boolean keepLoaded=yueKeepLoaded.isChecked();
         if (yueLiveSession != null) yueLiveSession.close();
         final LivePreviewSession preview;
         if (GenerationSettings.previewEnabled(this)) {
@@ -793,10 +838,16 @@ public class MainActivity extends Activity {
                 java.util.ArrayList<String> args=new java.util.ArrayList<>(java.util.Arrays.asList(
                     "--model",new File(modelDir(),backbone.name).getAbsolutePath(),
                     "--vae",new File(modelDir(),vae.name).getAbsolutePath(),"--request",request.getAbsolutePath(),
-                    "--device",device,"--out",audio.getAbsolutePath(),"--vae-core","HTP0".equals(device)?"256":"128","--vae-halo","16"));
+                    "--device",device,"--out",audio.getAbsolutePath(),"--vae-core",String.valueOf(vaeCore==0?("HTP0".equals(device)?256:128):vaeCore),"--vae-halo",String.valueOf(vaeHalo)));
                 // v75 FastRPC has a smaller mapping budget; full model context exhausts it.
-                if(limitedHtp){args.add("--max-seq");args.add(seconds>120?"9216":"8192");}
+                if(maxSeq>0 || limitedHtp){args.add("--max-seq");args.add(String.valueOf(maxSeq>0?maxSeq:seconds>120?9216:8192));}
                 if(loraStack.length()>0){args.add("--adapters");args.add(loraDir(true).getAbsolutePath());}
+                if(saveLatents){args.add("--latent");args.add(new File(dir,base+".vae").getAbsolutePath());}
+                java.util.Collections.addAll(args,"--score",new File(dir,base+".abc").getAbsolutePath(),
+                    "--tokens",new File(dir,base+".csv").getAbsolutePath());
+                if(noFlash)args.add("--no-fa");
+                if(clampFp16)args.add("--clamp-fp16");
+                if(keepLoaded)args.add("--keep-loaded");
                 YueEngine.setPreviewPath(preview == null ? "" : preview.prefix.getAbsolutePath());
                 int result=YueEngine.run(args.toArray(new String[0]),logFile.getAbsolutePath());
                 if(stopRequested || GenerationService.cancelled)throw new java.util.concurrent.CancellationException();
@@ -804,6 +855,9 @@ public class MainActivity extends Activity {
                 JSONObject metadata=new JSONObject(json.toString()).put("caption",style).put("title",songTitle.isEmpty()?base:songTitle)
                     .put("family","YuE2").put("backend",device).put("cpu_threads",cpuThreads).put("model",backbone.name).put("vae",vae.name)
                     .put("generation_seconds",(android.os.SystemClock.elapsedRealtime()-started)/1000);
+                metadata.put("max_seq",maxSeq).put("vae_core",vaeCore).put("vae_halo",vaeHalo)
+                    .put("no_flash",noFlash).put("clamp_fp16",clampFp16).put("save_latents",saveLatents)
+                    .put("keep_loaded",keepLoaded);
                 org.json.JSONArray results=new org.json.JSONArray();
                 for(int n=0;n<lmBatch*batch;n++){
                     int i=n/batch,j=n%batch;
@@ -838,6 +892,19 @@ public class MainActivity extends Activity {
             }
         });
     }
+    private static boolean validYueTokens(String value) {
+        if(value.isEmpty())return true;
+        boolean digits=false;
+        for(int i=0;i<value.length();i++) {
+            char c=value.charAt(i);
+            if(c>='0' && c<='9')digits=true;
+            else if(c==',') {
+                if(!digits)return false;
+                digits=false;
+            } else if(!Character.isWhitespace(c))return false;
+        }
+        return digits;
+    }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if(focused) StudioUi.immersive(getWindow());
@@ -865,7 +932,8 @@ public class MainActivity extends Activity {
     TextView label(String value, int size, int color, boolean bold) {
         TextView v = new TextView(this) {
             @Override public void setText(CharSequence value, TextView.BufferType type) {
-                super.setText(this == generationConsole ? value : UiText.translate(MainActivity.this, value), type);
+                super.setText(this == generationConsole || value instanceof android.text.Spanned
+                    ? value : UiText.translate(MainActivity.this, value), type);
             }
         };
         v.setText(value); v.setTextSize(size); v.setTextColor(color);
@@ -999,6 +1067,32 @@ public class MainActivity extends Activity {
         yueCfg=numberInput("CFG (-1 = default)","-1",true);generationField(yg,"CFG scale","CFG scale",yueCfg);
         yueAbc=input(UiText.pick(this,"Партитура ABC (необязательно)","ABC score (optional)"),4);
         generationField(yg,"Партитура ABC","ABC score",yueAbc);
+        yueAbc.setMinHeight(dp(110));yueAbc.setMaxHeight(dp(110));
+        yueAbc.setVerticalScrollBarEnabled(true);
+        yueAbc.setOnTouchListener((view,event)->{
+            int action=event.getActionMasked();
+            if(action==android.view.MotionEvent.ACTION_DOWN || action==android.view.MotionEvent.ACTION_MOVE)
+                view.getParent().requestDisallowInterceptTouchEvent(true);
+            else if(action==android.view.MotionEvent.ACTION_UP || action==android.view.MotionEvent.ACTION_CANCEL)
+                view.getParent().requestDisallowInterceptTouchEvent(false);
+            return false;
+        });
+        TextView expandAbc=button(UiText.pick(this,"Развернуть партитуру ▾","Expand score ▾"),false,null);
+        expandAbc.setOnClickListener(v->{
+            boolean expand=yueAbc.getMaxHeight()<=dp(110);
+            yueAbc.setMaxHeight(dp(expand?400:110));
+            expandAbc.setText(UiText.pick(this,expand?"Свернуть партитуру ▴":"Развернуть партитуру ▾",
+                expand?"Collapse score ▴":"Expand score ▾"));
+            yueAbc.requestLayout();
+        });
+        yg.addView(expandAbc);gap(yg,8);
+        yg.addView(button(UiText.pick(this,"Показать ноты","View music notation"),false,v->
+            ScorePreview.show(this,yueAbc.getText().toString(),value->{yueAbc.setText(value);saveYueSettings();})));
+        gap(yg,GENERATION_SECTION_GAP_DP);
+        yueAudioTools=new YueAudioTools(this);
+        yueAudioToolsButton=button(UiText.pick(this,"Аудиоинструменты YuE2","YuE2 audio tools"),false,v->yueAudioTools.show());
+        yg.addView(yueAudioToolsButton);updateYueAudioToolsButton();
+        gap(yg,GENERATION_SECTION_GAP_DP);
         yueCot=new Spinner(this);ArrayAdapter<String> cotAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"full","melody","off"});
         cotAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);yueCot.setAdapter(cotAdapter);
         generationField(yg,"Планирование партитуры","Score planning",yueCot);
@@ -1021,8 +1115,14 @@ public class MainActivity extends Activity {
         generationField(yg,"Количество вариаций","Number of variations",yueBatch);
         yueLmBatch=numberInput("1",getSharedPreferences("yue_settings",MODE_PRIVATE).getString("lm_batch_size","1"),false);
         generationField(yg,"Количество планов LM","Number of LM plans",yueLmBatch);
+        yg.addView(label(UiText.pick(this,
+            "Каждый план требует отдельного KV-кэша. Длительность также ограничивается контекстом модели и лимитом токенов.",
+            "Each plan needs its own KV cache. Duration is also limited by model context and the token budget."),12,muted,false));
+        gap(yg,GENERATION_SECTION_GAP_DP);
         addLoraControls(yg,true);
         android.content.SharedPreferences ys=getSharedPreferences("yue_settings",MODE_PRIVATE);
+        yueSaveLatents=experimentCheck(yg,UiText.pick(this,"Сохранять аудиолатенты (.vae)","Save audio latents (.vae)"),
+            ys.getBoolean("save_latents",false));
         String[] samplingNames={"Temperature","Top P","Top K","Repetition penalty","Penalty window","Min tokens","Max tokens"};
         LinearLayout samplingPanel=column();samplingPanel.setVisibility(View.GONE);
         samplingPanel.setPadding(0,dp(GENERATION_SECTION_GAP_DP),0,0);
@@ -1030,6 +1130,20 @@ public class MainActivity extends Activity {
         yg.addView(button(UiText.pick(this,"Дополнительные параметры ▾","Advanced parameters ▾"),false,v->
             samplingPanel.setVisibility(samplingPanel.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE)));
         yg.addView(samplingPanel);
+        yueMaxSeq=numberInput("0",ys.getString("max_seq","0"),false);
+        yueVaeCore=numberInput("0",ys.getString("vae_core","0"),false);
+        yueVaeHalo=numberInput("16",ys.getString("vae_halo","16"),false);
+        generationField(samplingPanel,"Контекст KV (0 — авто)","KV context (0 = auto)",yueMaxSeq);
+        generationField(samplingPanel,"Размер блока VAE (0 — авто)","VAE tile size (0 = auto)",yueVaeCore);
+        generationField(samplingPanel,"Перекрытие блока VAE","VAE tile halo",yueVaeHalo);
+        yueNoFlash=experimentCheck(samplingPanel,UiText.pick(this,"Отключить Flash Attention","Disable Flash Attention"),ys.getBoolean("no_flash",false));
+        yueClamp=experimentCheck(samplingPanel,UiText.pick(this,"Ограничить активации диапазоном FP16","Clamp activations to FP16 range"),ys.getBoolean("clamp_fp16",false));
+        yueKeepLoaded=experimentCheck(samplingPanel,UiText.pick(this,"Оставлять модели в памяти","Keep models loaded"),ys.getBoolean("keep_loaded",false));
+        samplingPanel.addView(label(UiText.pick(this,"Требует памяти для всех моделей одновременно. При нехватке памяти Android может закрыть приложение.",
+            "Requires memory for all models at once. Android may close the app if memory runs out."),12,muted,false));
+        gap(samplingPanel,12);
+        samplingPanel.addView(button(UiText.pick(this,"Выгрузить модели YuE2","Unload YuE2 models"),false,v->unloadYueModels()));
+        gap(samplingPanel,GENERATION_SECTION_GAP_DP);
         yueSemanticTokens=input("1,2,3,…",3);
         yueSourceTokens=input("1,2,3,…",3);
         yueSourceStart=numberInput("0","0",true);yueSourceEnd=numberInput("-1","-1",true);
@@ -1062,6 +1176,9 @@ public class MainActivity extends Activity {
             yueLmBatch.setText("1");yueBatch.setText("1");
             yuePeakClip.setText("10");yueSemanticTokens.setText("");yueSourceTokens.setText("");
             yueSourceStart.setText("0");yueSourceEnd.setText("-1");
+            yueMaxSeq.setText("0");yueVaeCore.setText("0");yueVaeHalo.setText("16");
+            yueNoFlash.setChecked(false);yueClamp.setChecked(false);yueSaveLatents.setChecked(false);
+            yueKeepLoaded.setChecked(false);
             for(int stage=0;stage<2;stage++)for(int i=0;i<SAMPLING_KEYS.length;i++)yueSampling[stage][i].setText(SAMPLING_DEFAULTS[stage][i]);
             yueBackend.setSelection(0);yueThreads.setSelection(Math.min(7,yueThreads.getCount()-1));saveYueSettings();
         }));
@@ -1673,6 +1790,497 @@ public class MainActivity extends Activity {
         super.onPause();
     }
     private File modelDir() { File d = new File(publicRoot(), "models"); if (hasStorageAccess()) d.mkdirs(); return d; }
+    File yueModelsDirectory() { return modelDir(); }
+    void openYueAudioTools(File audio) {
+        if(yueToolsBusy())return;
+        if(yueAudioTools!=null)yueAudioTools.openAudio(audio);
+    }
+    void decodeYueLatents(File latent) {
+        if(yueToolsBusy())return;
+        if(yueAudioTools!=null)yueAudioTools.openLatents(latent);
+    }
+    File yueSelectedVae() {
+        return yueSelected[1]==null ? null : new File(modelDir(),yueSelected[1].name);
+    }
+    boolean yueToolsBusy() { return busy || GenerationService.active; }
+    private void updateYueAudioToolsButton() {
+        if(yueAudioToolsButton==null)return;
+        yueAudioToolsButton.setText(ModelDownloadService.isPair()?
+            UiText.pick(this,"Аудиоинструменты · ","Audio tools · ")+ModelDownloadService.progress():
+            UiText.pick(this,"Аудиоинструменты YuE2","YuE2 audio tools"));
+    }
+    void yueImportRecording(Uri uri,String extension,String title) {
+        if(yueToolsBusy() || !requireStorage())return;
+        busy=true;
+        io.execute(()->{
+            File target=null;
+            try {
+                File tracks=new File(publicRoot(),"tracks");
+                if(!tracks.isDirectory()&&!tracks.mkdirs())throw new java.io.IOException("Cannot create tracks");
+                target=File.createTempFile("yue2-imported-",extension,tracks);
+                try(InputStream in=getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(target)){
+                    if(in==null)throw new java.io.IOException("Cannot open audio");
+                    byte[] data=new byte[1024*1024];int n;
+                    while((n=in.read(data))!=-1)out.write(data,0,n);
+                }
+                if(target.length()<4)throw new java.io.IOException("Empty audio");
+                JSONObject metadata=new JSONObject().put("family","YuE2").put("title",title)
+                    .put("imported",true);
+                try(FileOutputStream out=new FileOutputStream(target.getPath()+".meta.json")){
+                    out.write(metadata.toString(2).getBytes(StandardCharsets.UTF_8));
+                }
+                target=null;
+                runOnUiThread(()->{
+                    if(libraryPage!=null)libraryPage.onShown();
+                    Toast.makeText(this,UiText.pick(this,"Аудио добавлено в библиотеку","Audio added to library"),Toast.LENGTH_LONG).show();
+                });
+            }catch(Exception e){
+                if(target!=null){target.delete();new File(target.getPath()+".meta.json").delete();}
+                runOnUiThread(()->showError("YuE2",e.toString()));
+            }finally{runOnUiThread(()->busy=false);}
+        });
+    }
+    private void unloadYueModels() {
+        if(yueToolsBusy())return;
+        busy=true;
+        io.execute(()->{
+            try{YueEngine.runTool("unload",new String[0],"");}
+            finally{runOnUiThread(()->{busy=false;Toast.makeText(this,UiText.pick(this,"Модели выгружены","Models unloaded"),Toast.LENGTH_SHORT).show();});}
+        });
+    }
+    void yueImportText(Uri uri,int kind) {
+        if(yueToolsBusy())return;
+        io.execute(()->{
+            try {
+                String value;
+                try(InputStream in=getContentResolver().openInputStream(uri);
+                    java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream()){
+                    if(in==null)throw new java.io.IOException("Cannot open file");
+                    byte[] bytes=new byte[8192];int n;
+                    while((n=in.read(bytes))!=-1){
+                        if(out.size()+n>16*1024*1024)throw new java.io.IOException("File too large");
+                        out.write(bytes,0,n);
+                    }
+                    value=new String(out.toByteArray(),StandardCharsets.UTF_8).replaceFirst("^\\uFEFF","").trim();
+                }
+                if(value.isEmpty())throw new java.io.IOException("Empty file");
+                if(kind==YueAudioTools.PICK_REQUEST) {
+                    JSONObject request=new JSONObject(value);request.put("family","YuE2");
+                    runOnUiThread(()->restoreSong(request));
+                } else if(kind==YueAudioTools.PICK_TOKENS) {
+                    if(!validYueTokens(value))throw new java.io.IOException("Invalid tokens CSV");
+                    runOnUiThread(()->{yueSemanticTokens.setText(value);yueSourceTokens.setText("");saveYueSettings();});
+                } else runOnUiThread(()->{yueAbc.setText(value);saveYueSettings();});
+            }catch(Exception e){runOnUiThread(()->showError("YuE2",e.toString()));}
+        });
+    }
+    void yuePlanOnly() {
+        if(yueToolsBusy())return;
+        if(yueSelected[0]==null){showError("YuE2",UiText.pick(this,"Выберите YuE2-3B","Select YuE2-3B"));return;}
+        if(yueCot.getSelectedItemPosition()==2){showError("YuE2",UiText.pick(this,"Выберите full или melody","Select full or melody"));return;}
+        yueRunAudioTool("plan",null,".json",new File(modelDir(),yueSelected[0].name));
+    }
+    void yueToolModelCatalog() {
+        if(yueToolsBusy() || !requireStorage())return;
+        Toast.makeText(this,UiText.pick(this,"Загрузка каталога…","Loading catalog…"),Toast.LENGTH_SHORT).show();
+        io.execute(()->{
+            try {
+                Models.Item[] items=Models.catalog(true);
+                runOnUiThread(()->{
+                    if(isFinishing() || isDestroyed())return;
+                    showYueToolPairs(items);
+                });
+            } catch(Exception e) {runOnUiThread(()->showError("YuE2",e.toString()));}
+        });
+    }
+    private void showYueToolPairs(Models.Item[] catalog) {
+        LinearLayout rows=column();
+        java.util.ArrayList<Runnable> refreshers=new java.util.ArrayList<>();
+        int count=0;
+        for(int kind:new int[]{3,4}) {
+          if(kind==4)gap(rows,24);
+          rows.addView(label(kind==3?UiText.pick(this,"Модели для кавера","Cover models"):
+              UiText.pick(this,"Модели для токенизации","Tokenization models"),18,text,true));
+          gap(rows,8);
+          rows.addView(label(kind==3?
+              UiText.pick(this,"Распознавание партитуры и мелодии · выберите одну пару",
+                  "Score and melody transcription · select one pair"):
+              UiText.pick(this,"Получение семантических токенов · выберите одну пару",
+                  "Semantic token extraction · select one pair"),12,muted,false));
+          gap(rows,12);
+          for(Models.Item head:catalog) {
+            if(Models.yueKind(head.name)!=kind)continue;
+            String suffix=head.name.substring(head.name.lastIndexOf('-'));
+            Models.Item base=null;
+            for(Models.Item candidate:catalog)
+                if(Models.yueKind(candidate.name)==2 && candidate.name.endsWith(suffix)){base=candidate;break;}
+            if(base==null)continue;
+            final Models.Item mert=base,model=head;
+            final String selectionKey=kind==3?"transcriber":"tokenizer";
+            count++;
+            LinearLayout row=column();row.setPadding(dp(14),dp(14),dp(14),dp(14));
+            row.setBackground(StudioUi.surface(this,StudioUi.BG,16,true));
+            row.addView(label((kind==3?UiText.pick(this,"Кавер · SheetSage2","Cover · SheetSage2"):
+                UiText.pick(this,"Токенизация","Tokenization"))+" · "+suffix.substring(1,suffix.length()-5),15,text,true));
+            row.addView(label(mert.name+"\n"+model.name,12,muted,false));
+            TextView info=label("",12,muted,false);row.addView(info);
+            TextView selectedLabel=label(UiText.pick(this,"Выбрана","Selected"),12,accent,true);
+            row.addView(selectedLabel);
+            LinearLayout actions=new LinearLayout(this);
+            TextView download=button(UiText.pick(this,"↓ Скачать","↓ Download"),false,null);
+            TextView remove=button(UiText.pick(this,"Удалить","Delete"),false,null);
+            LinearLayout.LayoutParams first=new LinearLayout.LayoutParams(0,-2,1);first.rightMargin=dp(6);
+            actions.addView(download,first);actions.addView(remove,new LinearLayout.LayoutParams(0,-2,1));
+            LinearLayout.LayoutParams ap=new LinearLayout.LayoutParams(-1,-2);ap.topMargin=dp(8);row.addView(actions,ap);
+            Runnable refresh=()->{
+                boolean haveBase=new File(modelDir(),mert.name).length()==mert.size;
+                boolean haveHead=new File(modelDir(),model.name).length()==model.size;
+                boolean selected=getSharedPreferences("yue_tool_models",MODE_PRIVATE)
+                    .getString(selectionKey,"").equals(model.name);
+                row.setBackground(StudioUi.surface(this,selected?Color.rgb(52,40,82):StudioUi.BG,16,true));
+                selectedLabel.setVisibility(selected && haveBase && haveHead?View.VISIBLE:View.GONE);
+                info.setText(String.format(Locale.ROOT,"%.2f GB · ",(mert.size+model.size)/1e9)+
+                    UiText.pick(this,haveBase&&haveHead?"✓ На устройстве":haveBase||haveHead?"Частично скачано":"↓ Не скачана",
+                        haveBase&&haveHead?"✓ On device":haveBase||haveHead?"Partially downloaded":"↓ Not downloaded"));
+                info.setTextColor(haveBase&&haveHead?Color.rgb(113,220,169):muted);
+                download.setVisibility(haveBase&&haveHead?View.GONE:View.VISIBLE);
+                remove.setVisibility(haveHead?View.VISIBLE:View.GONE);
+                boolean downloading=ModelDownloadService.matchesPair(mert.name,model.name);
+                if(downloading) {
+                    info.setText(ModelDownloadService.progress());
+                    download.setVisibility(View.VISIBLE);
+                }
+                download.setEnabled(!downloading);download.setAlpha(downloading?.4f:1f);
+            };
+            refreshers.add(refresh);
+            row.setOnClickListener(v->{
+                if(new File(modelDir(),mert.name).length()!=mert.size ||
+                    new File(modelDir(),model.name).length()!=model.size) {
+                    Toast.makeText(this,UiText.pick(this,"Сначала скачайте обе модели","Download both models first"),Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                getSharedPreferences("yue_tool_models",MODE_PRIVATE).edit().putString(selectionKey,model.name).apply();
+                if(yuePairRefresh!=null)yuePairRefresh.run();
+                if(yueAudioTools!=null)yueAudioTools.updateDownloadProgress();
+            });
+            download.setOnClickListener(v->{
+                if(busy || ModelDownloadService.isActive())return;
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle(UiText.pick(this,"Скачать модели?","Download models?"))
+                    .setMessage(mert.name+"\n"+model.name+String.format(Locale.ROOT,"\n%.2f GB",(mert.size+model.size)/1e9))
+                    .setNegativeButton(android.R.string.cancel,null)
+                    .setPositiveButton(UiText.pick(this,"Скачать","Download"),(d,w)->{
+                        try {
+                            ModelDownloadService.startPair(this,mert,model);
+                            info.setText(UiText.pick(this,"Подготовка загрузки…","Preparing download…"));
+                            showDownloadProgress(mert.name,info.getText().toString());
+                        }catch(Exception e){showError("YuE2",e.toString());}
+                    }).show();
+            });
+            remove.setOnClickListener(v->{
+                if(busy || ModelDownloadService.isActive())return;
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle(UiText.pick(this,"Удалить модель?","Delete model?"))
+                    .setMessage(model.name+"\n\n"+UiText.pick(this,
+                        "Общая модель MERT останется: она может использоваться другой функцией.",
+                        "The shared MERT model will remain because another feature may use it."))
+                    .setNegativeButton(android.R.string.cancel,null)
+                    .setPositiveButton(UiText.pick(this,"Удалить","Delete"),(d,w)->{
+                        if(!new File(modelDir(),model.name).delete())showError("YuE2",UiText.pick(this,"Не удалось удалить файл","Could not delete file"));
+                        refresh.run();
+                        if(yueAudioTools!=null)yueAudioTools.updateDownloadProgress();
+                    }).show();
+            });
+            refresh.run();
+            LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.bottomMargin=dp(8);
+            rows.addView(row,rp);
+          }
+        }
+        gap(rows,12);
+        rows.addView(label(UiText.pick(this,"Общие модели MERT","Shared MERT models"),16,text,true));
+        rows.addView(label(UiText.pick(this,
+            "MERT — общая базовая модель для обеих функций. Она выбирается автоматически вместе с парой нужного кванта.",
+            "MERT is the shared base model for both functions. It is selected automatically with the matching pair."),12,muted,false));
+        gap(rows,8);
+        for(Models.Item mert:catalog) {
+            if(Models.yueKind(mert.name)!=2 || !new File(modelDir(),mert.name).isFile())continue;
+            LinearLayout row=column();row.setPadding(dp(14),dp(14),dp(14),dp(14));
+            row.setBackground(StudioUi.surface(this,StudioUi.BG,16,true));
+            row.addView(label(mert.name,14,text,true));
+            row.addView(label(UiText.pick(this,"Используется совместимыми моделями распознавания.",
+                "Shared by matching recognition models."),12,muted,false));
+            gap(row,8);
+            row.addView(button(UiText.pick(this,"Удалить MERT","Delete MERT"),false,v->{
+                if(busy || ModelDownloadService.isActive())return;
+                new android.app.AlertDialog.Builder(this)
+                    .setTitle(UiText.pick(this,"Удалить общую модель?","Delete shared model?"))
+                    .setMessage(UiText.pick(this,"После удаления совместимые распознаватели не будут работать до повторного скачивания.",
+                        "Matching recognition models will not work until it is downloaded again."))
+                    .setNegativeButton(android.R.string.cancel,null)
+                    .setPositiveButton(UiText.pick(this,"Удалить","Delete"),(d,w)->{
+                        if(new File(modelDir(),mert.name).delete()){
+                            row.setVisibility(View.GONE);
+                            if(yuePairRefresh!=null)yuePairRefresh.run();
+                            if(yueAudioTools!=null)yueAudioTools.updateDownloadProgress();
+                        }
+                        else showError("YuE2",UiText.pick(this,"Не удалось удалить файл","Could not delete file"));
+                    }).show();
+            }));
+            LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(-1,-2);rp.bottomMargin=dp(8);rows.addView(row,rp);
+        }
+        if(count==0)rows.addView(label(UiText.pick(this,"Совместимые пары моделей не найдены","No matching model pairs found"),14,muted,false));
+        Runnable update=()->{for(Runnable refresh:refreshers)refresh.run();};
+        yuePairRefresh=update;
+        android.app.Dialog dialog=StudioUi.showPanel(this,UiText.pick(this,"Дополнительные модели YuE2","Optional YuE2 models"),rows);
+        dialog.setOnDismissListener(d->{if(yuePairRefresh==update)yuePairRefresh=null;});
+    }
+    void yueImportToolModel(Uri uri,String original) {
+        if(yueToolsBusy())return;
+        final String name=new File(original).getName();
+        if(name.isEmpty() || !name.equals(original)) {
+            showError("YuE2",UiText.pick(this,"Недопустимое имя модели","Invalid model name")); return;
+        }
+        File target=new File(modelDir(),name);
+        if(target.exists()) {
+            showError("YuE2",UiText.pick(this,"Файл уже существует; он не будет перезаписан.",
+                "The file already exists and will not be overwritten."));return;
+        }
+        busy=true; updateModels();
+        io.execute(()->{
+            File part=new File(target.getParentFile(),name+"."+java.util.UUID.randomUUID()+".part");
+            try {
+                try(InputStream in=getContentResolver().openInputStream(uri);
+                    FileOutputStream out=new FileOutputStream(part)) {
+                    if(in==null)throw new java.io.IOException("Cannot open selected model");
+                    byte[] magic=new byte[4];
+                    new java.io.DataInputStream(in).readFully(magic);
+                    if(magic[0]!='G' || magic[1]!='G' || magic[2]!='U' || magic[3]!='F')
+                        throw new java.io.IOException(UiText.pick(this,"Файл не является GGUF","The file is not a GGUF model"));
+                    out.write(magic);
+                    byte[] buffer=new byte[1024*1024];int n;
+                    while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
+                }
+                if(target.exists()||!part.renameTo(target))throw new java.io.IOException("Cannot install model");
+                runOnUiThread(()->Toast.makeText(this,UiText.pick(this,"Модель импортирована","Model imported"),Toast.LENGTH_LONG).show());
+            } catch(Exception e) {
+                if(part.isFile())part.delete();
+                runOnUiThread(()->showError("YuE2",e.toString()));
+            } finally {runOnUiThread(()->{busy=false;updateModels();});}
+        });
+    }
+    void yueRunAudioTool(String action,Uri source,String suffix,File model) {
+        if(yueToolsBusy() || !requireStorage())return;
+        final String device=yueBackend.getSelectedItemPosition()==2?"HTP0":
+            yueBackend.getSelectedItemPosition()==1?"Vulkan0":"CPU";
+        final int threads=yueThreads.getSelectedItemPosition()+1;
+        final String codecFormat=action.equals("decode24")?"wav24":action.equals("decode32")?"wav32":
+            action.equals("decodeMp3")?"mp3":"wav16";
+        final JSONObject planRequest;
+        try {
+            planRequest=new JSONObject().put("style",yueStyle.getText().toString())
+                .put("lyrics",yueLyrics.getText().toString()).put("cot",yueCot.getSelectedItem())
+                .put("lm_seed",action.equals("plan")?Long.parseLong(yueLmSeed.getText().toString().trim()):-1);
+            JSONObject sampling=new JSONObject();
+            if(action.equals("plan"))for(int i=0;i<SAMPLING_KEYS.length;i++) {
+                String value=yueSampling[0][i].getText().toString().trim();
+                if(i==2 || i>=4)sampling.put(SAMPLING_KEYS[i],Integer.parseInt(value));
+                else sampling.put(SAMPLING_KEYS[i],Double.parseDouble(value));
+            }
+            planRequest.put("abc_sampling",sampling);
+        }catch(Exception e){showError("YuE2",UiText.pick(this,"Проверьте параметры планирования","Check score planning settings"));return;}
+        final int toolCore,toolHalo,toolMaxSeq,toolBitrate;
+        try {
+            int core=Integer.parseInt(yueVaeCore.getText().toString().trim());
+            toolCore=core==0?("HTP0".equals(device)?256:128):core;
+            toolHalo=Integer.parseInt(yueVaeHalo.getText().toString().trim());
+            toolMaxSeq=Integer.parseInt(yueMaxSeq.getText().toString().trim());
+            toolBitrate=Integer.parseInt(yueBitrate.getText().toString().trim());
+            if(toolCore<1 || toolCore>65536 || toolHalo<0 || toolHalo>65536 || toolMaxSeq<0 ||
+                toolBitrate<32 || toolBitrate>320)throw new IllegalArgumentException();
+        }catch(Exception e){showError("YuE2",UiText.pick(this,"Проверьте параметры VAE, контекста и MP3.","Check VAE, context and MP3 settings."));return;}
+        final boolean toolNoFlash=yueNoFlash.isChecked(),toolClamp=yueClamp.isChecked();
+        busy=true;stopRequested=false;yueRunning=true;
+        generationStart=android.os.SystemClock.elapsedRealtime();
+        yueConsole.setText("");
+        yueProgressHandler.removeCallbacks(yueProgress);yueProgressHandler.post(yueProgress);
+        yueGenerationBar.setVisibility(View.VISIBLE);
+        yueStatus.setText(UiText.pick(this,"Обработка аудио…","Processing audio…"));
+        try { GenerationService.submit(this,true,()->{
+            File input=null, output=null;
+            try {
+                input=File.createTempFile("yue-audio-tool-",suffix,getCacheDir());
+                if(action.equals("plan")) {
+                    try(FileOutputStream out=new FileOutputStream(input)){out.write(planRequest.toString().getBytes(StandardCharsets.UTF_8));}
+                } else try(InputStream in=getContentResolver().openInputStream(source);
+                    FileOutputStream out=new FileOutputStream(input)) {
+                    if(in==null)throw new java.io.IOException("Cannot open input");
+                    byte[] buffer=new byte[1024*1024];int n;
+                    while((n=in.read(buffer))!=-1) {
+                        if(GenerationService.cancelled)throw new java.util.concurrent.CancellationException();
+                        out.write(buffer,0,n);
+                    }
+                }
+                if("HTP0".equals(device))prepareNpuLibraries();
+                YueEngine.setThreads(threads);
+                File logs=new File(publicRoot(),"logs");if(!logs.isDirectory()&&!logs.mkdirs())throw new java.io.IOException("Cannot create logs");
+                File log=new File(logs,"yue-tool-"+System.currentTimeMillis()+".log");
+                java.util.ArrayList<String> args=new java.util.ArrayList<>();
+                String tool;
+                if(action.startsWith("decode") || action.startsWith("encode")) {
+                    File tracks=new File(publicRoot(),"tracks");if(!tracks.isDirectory()&&!tracks.mkdirs())throw new java.io.IOException("Cannot create tracks");
+                    boolean encode=action.startsWith("encode");
+                    String extension=!encode?(codecFormat.equals("mp3")?".mp3":".wav"):action.equals("encode8")?".nac8":action.equals("encode4")?".nac4":".vae";
+                    output=File.createTempFile(encode?"yue2-encoded-":"yue2-decoded-", extension, tracks);
+                    tool="codec";
+                    java.util.Collections.addAll(args,"--vae",model.getAbsolutePath(),encode?"--encode":"--decode","-i",input.getAbsolutePath(),
+                        "-o",output.getAbsolutePath(),"--device",device,"--vae-core",String.valueOf(toolCore),"--vae-halo",String.valueOf(toolHalo));
+                    if(action.equals("encode8"))args.add("--q8");
+                    if(action.equals("encode4"))args.add("--q4");
+                    if(!encode)java.util.Collections.addAll(args,"--format",codecFormat,"--bitrate",String.valueOf(toolBitrate));
+                } else if(action.equals("plan")) {
+                    output=File.createTempFile("yue-plan-", ".abc",getCacheDir());
+                    tool="plan";
+                    java.util.Collections.addAll(args,"--model",model.getAbsolutePath(),"--request",input.getAbsolutePath(),
+                        "--out",output.getAbsolutePath(),"--device",device);
+                    if(toolMaxSeq>0)java.util.Collections.addAll(args,"--max-seq",String.valueOf(toolMaxSeq));
+                    if(toolClamp)args.add("--clamp-fp16");
+                } else {
+                    output=File.createTempFile("yue-result-",action.equals("tokenize")?".csv":".abc",getCacheDir());
+                    tool=action.equals("tokenize")?"tokenize":"transcribe";
+                    java.util.Collections.addAll(args,"--model",model.getAbsolutePath(),"--audio",input.getAbsolutePath(),
+                        "--out",output.getAbsolutePath(),"--device",device);
+                    if(action.equals("melody"))args.add("--melody-only");
+                }
+                if(toolNoFlash && !tool.equals("codec"))args.add("--no-fa");
+                if(GenerationService.cancelled)throw new java.util.concurrent.CancellationException();
+                int result=YueEngine.runTool(tool,args.toArray(new String[0]),log.getAbsolutePath());
+                if(GenerationService.cancelled)throw new java.util.concurrent.CancellationException();
+                if(result!=0 || !output.isFile() || output.length()==0)
+                    throw new java.io.IOException("YuE2 "+action+" failed ("+result+"). "+YueEngine.logTail());
+                if(action.startsWith("encode")) {
+                    final File resultFile=output;output=null;
+                    runOnUiThread(()->new android.app.AlertDialog.Builder(this)
+                        .setTitle(UiText.pick(this,"Латенты созданы","Latents created"))
+                        .setMessage(resultFile.getName())
+                        .setPositiveButton(UiText.pick(this,"Сохранить в Downloads","Save to Downloads"),
+                            (dialog,which)->libraryPage.export(resultFile))
+                        .setNegativeButton(UiText.pick(this,"Закрыть","Close"),null).show());
+                } else if(action.startsWith("decode")) {
+                    final String path=output.getAbsolutePath();
+                    output=null;
+                    runOnUiThread(()->{
+                        if(yueLiveSession!=null){yueLiveSession.close();yueLiveSession=null;}
+                        sessionTracks=new org.json.JSONArray().put(path).toString();
+                        getSharedPreferences("tracks",MODE_PRIVATE).edit().putString("last",path)
+                            .putString("last_batch",sessionTracks).apply();
+                        updateLastPlayer();
+                        Toast.makeText(this,UiText.pick(this,"Аудио декодировано","Audio decoded"),Toast.LENGTH_LONG).show();
+                    });
+                } else {
+                    if(output.length()>16*1024*1024)throw new java.io.IOException("Result too large");
+                    byte[] data=new byte[(int)output.length()];
+                    try(java.io.DataInputStream in=new java.io.DataInputStream(new java.io.FileInputStream(output))){in.readFully(data);}
+                    String text=new String(data,StandardCharsets.UTF_8).trim();
+                    if(source!=null && "file".equals(source.getScheme())) {
+                        File original=new File(source.getPath());
+                        if(original.isFile() && original.getCanonicalFile().getParentFile().equals(
+                            new File(publicRoot(),"tracks").getCanonicalFile()))
+                            YueArtifacts.save(original,action.equals("tokenize")?"semantic_tokens":"abc",text);
+                    }
+                    if(action.equals("tokenize")) {
+                        final File reference=input;input=null;
+                        runOnUiThread(()->showYueTokenActions(text,reference));
+                    } else runOnUiThread(()->{
+                        yueAbc.setText(text);
+                        if(!action.equals("plan"))yueCot.setSelection(action.equals("melody")?1:0);
+                        saveYueSettings();
+                        Toast.makeText(this,UiText.pick(this,"Партитура добавлена","Score added"),Toast.LENGTH_LONG).show();
+                    });
+                }
+            } catch(Throwable e) {
+                if(!(e instanceof java.util.concurrent.CancellationException)) {
+                    GenerationService.failure=e.toString();
+                    runOnUiThread(()->showError("YuE2",e.toString()));
+                }
+            } finally {
+                if(input!=null)input.delete();
+                if(output!=null)output.delete();
+                runOnUiThread(()->{
+                    busy=false;yueRunning=false;
+                    yueProgressHandler.removeCallbacks(yueProgress);
+                    yueGenerationBar.setVisibility(View.GONE);updateModels();
+                    yueStatus.setText(UiText.pick(this,GenerationService.cancelled?"Остановлено":
+                        GenerationService.failure!=null?"Ошибка обработки":"Обработка завершена",
+                        GenerationService.cancelled?"Stopped":GenerationService.failure!=null?"Processing failed":"Processing complete"));
+                });
+            }
+        });
+        if(yueAudioTools!=null)yueAudioTools.dismissForWork();
+        selectTab(1);
+        if(studioScroll!=null)studioScroll.post(()->{
+            android.graphics.Rect position=new android.graphics.Rect();
+            yueStatus.getDrawingRect(position);
+            studioScroll.offsetDescendantRectToMyCoords(yueStatus,position);
+            studioScroll.smoothScrollTo(0,Math.max(0,position.top-dp(24)));
+        });
+        } catch(RuntimeException e) {
+            busy=false;yueRunning=false;
+            yueProgressHandler.removeCallbacks(yueProgress);
+            yueGenerationBar.setVisibility(View.GONE);
+            showError("YuE2",e.toString());
+        }
+    }
+    private void showYueTokenActions(String tokens,File audio) {
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(UiText.pick(this,"Семантические токены","Semantic tokens"))
+            .setItems(new String[]{UiText.pick(this,"Повторный рендер","Render again"),
+                UiText.pick(this,"Продолжение песни","Continue song")},(dialog,which)->{
+                if(which==0) {
+                    yueSemanticTokens.setText(tokens);yueSourceTokens.setText("");saveYueSettings();audio.delete();
+                    selectTab(1);
+                    generateYue();
+                    if(yueRunning && studioScroll!=null)studioScroll.post(()->{
+                        android.graphics.Rect position=new android.graphics.Rect();
+                        yueStatus.getDrawingRect(position);
+                        studioScroll.offsetDescendantRectToMyCoords(yueStatus,position);
+                        studioScroll.smoothScrollTo(0,Math.max(0,position.top-dp(24)));
+                    });
+                } else showYueRange(tokens,audio);
+            }).setOnCancelListener(dialog->audio.delete()).show();
+    }
+    void continueYueSong(String tokens,File audio) {
+        if(yueToolsBusy())return;
+        showYueRange(tokens,audio,false);
+    }
+    private void showYueRange(String tokens,File audio) { showYueRange(tokens,audio,true); }
+    private void showYueRange(String tokens,File audio,boolean temporary) {
+        LinearLayout panel=column();
+        panel.addView(label(UiText.pick(this,"Перетащите границы выбранного участка на волне.",
+            "Drag the selection boundaries on the waveform."),14,text,false));
+        gap(panel,12);
+        TextView range=label("",13,muted,false);panel.addView(range);gap(panel,8);
+        WavePlayer player=new WavePlayer(this);
+        panel.addView(player);player.setFile(audio);
+        final int[] values={0,0};
+        player.setRangeSelection((start,end)->{
+            values[0]=start;values[1]=end;
+            range.setText(String.format(Locale.ROOT,"%.2f s — %.2f s",start/1000.0,end/1000.0));
+        });
+        TextView apply=button(UiText.pick(this,"Использовать участок","Use selection"),true,v->{
+            if(values[1]<=values[0]){
+                Toast.makeText(this,UiText.pick(this,"Выберите непустой участок","Select a non-empty range"),Toast.LENGTH_LONG).show();return;
+            }
+            yueSemanticTokens.setText("");yueSourceTokens.setText(tokens);
+            yueSourceStart.setText(String.format(Locale.ROOT,"%.3f",values[0]/1000.0));
+            yueSourceEnd.setText(String.format(Locale.ROOT,"%.3f",values[1]/1000.0));
+            saveYueSettings();
+            player.release();
+            ((android.app.Dialog)panel.getTag()).dismiss();
+        });
+        android.app.Dialog dialog=StudioUi.showPanel(this,UiText.pick(this,"Участок для продолжения","Continuation section"),panel,apply);
+        panel.setTag(dialog);
+        dialog.setOnDismissListener(d->{player.release();if(temporary)audio.delete();});
+    }
     private int parseDurationDraft() {
         try { return Integer.parseInt(duration.getText().toString().trim()); }
         catch (Exception e) { return seconds; }
@@ -1697,7 +2305,7 @@ public class MainActivity extends Activity {
         useLm.setAlpha(available?1f:.45f);
     }
     private void loadCatalog() {
-        if (busy) { Toast.makeText(this, "Дождитесь завершения текущей задачи", Toast.LENGTH_SHORT).show(); return; }
+        if (busy) { Toast.makeText(this, UiText.pick(this,"Дождитесь завершения текущей задачи","Wait for the current task to finish"), Toast.LENGTH_SHORT).show(); return; }
         busy = true; modelStatus.setVisibility(View.VISIBLE); modelStatus.setText("Загрузка каталога Hugging Face…");
         io.execute(() -> {
             try {
@@ -2079,6 +2687,7 @@ public class MainActivity extends Activity {
         GenerationService.submit(this,false,() -> {
             boolean previewSucceeded = false;
             try {
+                YueEngine.runTool("unload",new String[0],"");
                 File dir = new File(publicRoot(), "tracks"); if (!dir.exists() && !dir.mkdirs()) throw new Exception("Не удалось создать папку треков");
                 String base = "track-" + System.currentTimeMillis();
                 Engine.setLogPath(new File(new File(publicRoot(), "logs"), base + ".log").getAbsolutePath());
@@ -2289,6 +2898,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(yueAudioTools!=null && yueAudioTools.onResult(request,result,data))return;
         if(request==31 && levoPage!=null){levoPage.onActivityResult(request,result,data);return;}
         if(request==PICK_ACE_AUDIO || request==PICK_ACE_REFERENCE){
             if(result!=RESULT_OK || data==null || data.getData()==null)return;

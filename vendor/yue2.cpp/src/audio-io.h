@@ -222,7 +222,14 @@ static float * audio_io_read_wav(const char * path, int * T_out, int * sr_out) {
 
 // Decode WAV or MP3 from a memory buffer, the RIFF magic telling them apart.
 // Returns planar stereo float [L: T][R: T]. Caller frees.
+#ifdef YUE_ANDROID
+extern float * yue_android_read_flac(const unsigned char *, size_t, int *, int *);
+#endif
 static float * audio_read_buf(const uint8_t * data, size_t size, int * T_out, int * sr_out) {
+#ifdef YUE_ANDROID
+    if (size >= 4 && memcmp(data, "fLaC", 4) == 0)
+        return yue_android_read_flac(data, size, T_out, sr_out);
+#endif
     if (size >= 4 && memcmp(data, "RIFF", 4) == 0) {
         return audio_io_read_wav_buf(data, size, T_out, sr_out);
     }
@@ -232,6 +239,16 @@ static float * audio_read_buf(const uint8_t * data, size_t size, int * T_out, in
 // Read WAV or MP3 (auto-detect from extension).
 // Returns planar stereo float [L: T][R: T]. Caller frees.
 static float * audio_read(const char * path, int * T_out, int * sr_out) {
+#ifdef YUE_ANDROID
+    if (audio_io_ends_with(path, ".flac")) {
+        size_t size = 0;
+        uint8_t * data = audio_io_load_file(path, &size);
+        if (!data) return nullptr;
+        float * result = audio_read_buf(data, size, T_out, sr_out);
+        free(data);
+        return result;
+    }
+#endif
     if (audio_io_ends_with(path, ".mp3")) {
         return audio_io_read_mp3(path, T_out, sr_out);
     }

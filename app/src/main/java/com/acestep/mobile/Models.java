@@ -71,6 +71,9 @@ final class Models {
         String n = name.toLowerCase(Locale.ROOT);
         if (n.startsWith("yue2-3b-") && n.endsWith(".gguf")) return 0;
         if (n.startsWith("yue2-vae-") && n.endsWith(".gguf")) return 1;
+        if (n.startsWith("mert-v2-fullsong-") && n.endsWith(".gguf")) return 2;
+        if (n.startsWith("sheetsage2-") && n.endsWith(".gguf")) return 3;
+        if (n.startsWith("yue2-mothersuperior-realaudio-tokenizer-") && n.endsWith(".gguf")) return 4;
         return -1;
     }
     static String digest(File file, Progress progress, String name) throws Exception {

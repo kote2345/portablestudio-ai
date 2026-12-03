@@ -777,6 +777,7 @@ static bool ss2_generate(SheetSage2 *             m,
     }
     int token = prefix.back();
     for (int step = 0; (int) tokens->size() < c.max_out; step++) {
+        if (yue_task_cancelled()) return false;
         if (!ss2_decode_step(m, d, token, logits.data())) {
             return false;
         }
@@ -1109,6 +1110,7 @@ static bool ss2_transcribe(SheetSage2 *        m,
     std::vector<NotEvent> stitched;
     double                start = 0.0, accepted = 0.0;
     for (int index = 0;; index++) {
+        if (yue_task_cancelled()) return false;
         bool   last       = start + length >= duration - 1e-6;
         double accept_end = last ? duration : start + length - lookahead;
         double stop_time  = last ? std::min(duration - start, length) : length - lookahead;

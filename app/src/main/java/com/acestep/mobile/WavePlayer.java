@@ -29,6 +29,9 @@ final class WavePlayer extends LinearLayout {
     private long readyFrames, previewPosition, previewTotal;
     private final AudioManager audioManager;
     private AudioFocusRequest focus;
+    private java.util.function.BiConsumer<Integer,Integer> rangeListener;
+    private float rangeStart, rangeEnd=1;
+    private boolean draggingStart;
     private static final int BINS = 160;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -90,7 +93,7 @@ final class WavePlayer extends LinearLayout {
             final int ms=length; final float[] result=peaks;
             handler.post(() -> {
                 if(token!=version || detached)return;
-                duration=ms; wave.peaks=result; update(pendingSeek);
+                duration=ms; wave.peaks=result; update(pendingSeek); notifyRange();
             });
         });
     }
@@ -170,7 +173,7 @@ final class WavePlayer extends LinearLayout {
             play.setText("…\n"+UiText.pick(getContext(),"Загрузка","Loading"));
             media.setOnPreparedListener(p -> {
                 if(p!=media)return;
-                prepared=true; duration=p.getDuration(); p.seekTo(pendingSeek);
+                prepared=true; duration=p.getDuration(); notifyRange(); p.seekTo(pendingSeek);
                 if (active == this) { p.start(); showPlaying(true); handler.post(tick); }
             });
             media.setOnCompletionListener(p -> { stopPlayback(); });
@@ -231,6 +234,14 @@ final class WavePlayer extends LinearLayout {
         if (media != null && prepared) media.seekTo(pendingSeek);
         update(pendingSeek);
     }
+    void setRangeSelection(java.util.function.BiConsumer<Integer,Integer> listener) {
+        rangeListener=listener;rangeStart=0;rangeEnd=1;wave.invalidate();
+        notifyRange();
+    }
+    private void notifyRange() {
+        if(rangeListener!=null && duration>0)
+            rangeListener.accept(Math.round(rangeStart*duration),Math.round(rangeEnd*duration));
+    }
     private void stopPlayback() {
         if (growing != null) {
             growing.pause(); growing.seek(0); previewPosition=0;
@@ -261,6 +272,10 @@ final class WavePlayer extends LinearLayout {
             super.onDraw(canvas);
             int count=Math.min(BINS,Math.max(1,getWidth()/dp(4)));
             float step=(float)getWidth()/count, center=getHeight()/2f;
+            if(rangeListener!=null) {
+                paint.setColor(Color.argb(65,119,82,220));
+                canvas.drawRect(getWidth()*rangeStart,0,getWidth()*rangeEnd,getHeight(),paint);
+            }
             if (ready < 1) {
                 paint.setColor(Color.rgb(35,38,45));
                 canvas.drawRect(getWidth()*ready,0,getWidth(),getHeight(),paint);
@@ -274,9 +289,28 @@ final class WavePlayer extends LinearLayout {
                     (float)i/count<=progress ? Color.rgb(127,188,255) : Color.rgb(69,110,155));
                 float x=(i+.5f)*step;canvas.drawLine(x,center-height,x,center+height,paint);
             }
+            if(rangeListener!=null){
+                paint.setColor(StudioUi.ACCENT);paint.setStrokeWidth(dp(2));
+                canvas.drawLine(getWidth()*rangeStart,0,getWidth()*rangeStart,getHeight(),paint);
+                canvas.drawLine(getWidth()*rangeEnd,0,getWidth()*rangeEnd,getHeight(),paint);
+            }
         }
         @Override public boolean onTouchEvent(android.view.MotionEvent e) {
             if(duration<=0)return false;
+            if(rangeListener!=null) {
+                float x=Math.max(0,Math.min(1,e.getX()/Math.max(1,getWidth())));
+                if(e.getAction()==MotionEvent.ACTION_DOWN)
+                    draggingStart=Math.abs(x-rangeStart)<=Math.abs(x-rangeEnd);
+                if(e.getAction()==MotionEvent.ACTION_DOWN || e.getAction()==MotionEvent.ACTION_MOVE ||
+                   e.getAction()==MotionEvent.ACTION_UP){
+                    getParent().requestDisallowInterceptTouchEvent(e.getAction()!=MotionEvent.ACTION_UP);
+                    if(draggingStart)rangeStart=Math.min(x,rangeEnd);else rangeEnd=Math.max(x,rangeStart);
+                    invalidate();notifyRange();
+                    if(e.getAction()==MotionEvent.ACTION_UP)performClick();
+                    return true;
+                }
+                if(e.getAction()==MotionEvent.ACTION_CANCEL){getParent().requestDisallowInterceptTouchEvent(false);return true;}
+            }
             if(e.getAction()==MotionEvent.ACTION_DOWN || e.getAction()==MotionEvent.ACTION_MOVE){
                 getParent().requestDisallowInterceptTouchEvent(true); seek(e.getX()/Math.max(1,getWidth()));return true;
             }

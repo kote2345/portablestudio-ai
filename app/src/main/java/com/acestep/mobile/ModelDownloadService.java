@@ -14,6 +14,7 @@ public final class ModelDownloadService extends Service {
     private static final int NOTIFICATION=1701;
     private static volatile boolean active;
     private static volatile String currentName="", currentProgress="";
+    private static volatile String pairFirst="",pairSecond="";
     private final ExecutorService executor=Executors.newSingleThreadExecutor();
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
@@ -21,6 +22,8 @@ public final class ModelDownloadService extends Service {
     static boolean isActive(){ return active; }
     static String name(){ return currentName; }
     static String progress(){ return currentProgress; }
+    static boolean isPair(){return active && !pairFirst.isEmpty();}
+    static boolean matchesPair(String first,String second){return isPair() && pairFirst.equals(first) && pairSecond.equals(second);}
 
     static void start(Context context,Models.Item item,boolean yue) {
         start(context,item,yue?"YuE2":"ACE");
@@ -29,6 +32,13 @@ public final class ModelDownloadService extends Service {
         Intent intent=new Intent(context,ModelDownloadService.class)
             .putExtra("name",item.name).putExtra("size",item.size).putExtra("sha",item.sha).putExtra("family",family);
         if(Build.VERSION.SDK_INT>=26)context.startForegroundService(intent);else context.startService(intent);
+    }
+    static void startPair(Context context,Models.Item first,Models.Item second) {
+        Intent intent=new Intent(context,ModelDownloadService.class)
+            .putExtra("name",first.name).putExtra("size",first.size).putExtra("sha",first.sha)
+            .putExtra("family","YuE2").putExtra("name2",second.name)
+            .putExtra("size2",second.size).putExtra("sha2",second.sha);
+        context.startForegroundService(intent);
     }
     @Override public void onCreate(){
         super.onCreate();
@@ -45,6 +55,7 @@ public final class ModelDownloadService extends Service {
         return b.build();
     }
     private void report(String status,boolean done,String error) {
+        status=UiText.translate(this,status);
         currentProgress=status;
         ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION,notification(currentName,status,!done));
         Intent update=new Intent(UPDATE).setPackage(getPackageName()).putExtra("name",currentName)
@@ -55,13 +66,20 @@ public final class ModelDownloadService extends Service {
         if(intent==null){stopSelf(startId);return START_NOT_STICKY;}
         String name=intent.getStringExtra("name"),sha=intent.getStringExtra("sha");
         long size=intent.getLongExtra("size",0);String family=intent.getStringExtra("family");
+        String name2=intent.getStringExtra("name2"),sha2=intent.getStringExtra("sha2");
+        long size2=intent.getLongExtra("size2",0);
         if(family==null)family=intent.getBooleanExtra("yue",false)?"YuE2":"ACE";
         final String selectedFamily=family;
         if(name==null || name.contains("/") || name.contains("\\") || sha==null || !sha.matches("[0-9a-f]{64}") || size<=0){
             stopSelf(startId);return START_NOT_STICKY;
         }
+        if(name2!=null && (name2.contains("/") || name2.contains("\\") || sha2==null ||
+            !sha2.matches("[0-9a-f]{64}") || size2<=0)) {
+            stopSelf(startId);return START_NOT_STICKY;
+        }
         if(active)return START_REDELIVER_INTENT;
-        active=true;currentName=name;currentProgress=UiText.pick(this,"Подготовка…","Preparing…");
+        active=true;pairFirst=name2==null?"":name;pairSecond=name2==null?"":name2;
+        currentName=name;currentProgress=UiText.pick(this,"Подготовка…","Preparing…");
         startForeground(NOTIFICATION,notification(name,currentProgress,true));
         PowerManager pm=(PowerManager)getSystemService(POWER_SERVICE);
         wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"PortableStudio:model-download");wake.acquire(6*60*60*1000L);
@@ -73,22 +91,30 @@ public final class ModelDownloadService extends Service {
             try {
                 File dir=new File(StoragePaths.root(),"models");
                 if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("Cannot create models directory");
-                for(int attempt=0;;attempt++){
-                    try {
-                        Models.download(dir,new Models.Item[]{new Models.Item(name,size,sha)},s->report(s,false,null),selectedFamily);
-                        break;
-                    } catch(java.io.IOException e) {
-                        if(attempt>=3)throw e;
-                        report(UiText.pick(this,"Соединение прервано. Повтор…","Connection interrupted. Retrying…"),false,null);
-                        Thread.sleep((attempt+1)*3000L);
+                Models.Item[] items=name2==null?new Models.Item[]{new Models.Item(name,size,sha)}:
+                    new Models.Item[]{new Models.Item(name,size,sha),new Models.Item(name2,size2,sha2)};
+                for(int i=0;i<items.length;i++){
+                    Models.Item item=items[i];currentName=item.name;
+                    final int index=i;
+                    for(int attempt=0;;attempt++){
+                        try {
+                            Models.download(dir,new Models.Item[]{item},s->report(
+                                items.length==1?s:("["+(index+1)+"/"+items.length+"] "+s),false,null),selectedFamily);
+                            break;
+                        } catch(java.io.IOException e) {
+                            if(attempt>=3)throw e;
+                            report(UiText.pick(this,"Соединение прервано. Повтор…","Connection interrupted. Retrying…"),false,null);
+                            Thread.sleep((attempt+1)*3000L);
+                        }
                     }
                 }
-            }catch(Exception e){error=e.toString();}
+            }catch(Exception e){error=UiText.translate(this,e.toString());}
             finally {
                 if(wifi!=null && wifi.isHeld())wifi.release();
                 if(wake!=null && wake.isHeld())wake.release();
             }
             active=false;
+            pairFirst="";pairSecond="";
             String result=error==null?UiText.pick(this,"Загрузка завершена","Download complete"):
                 UiText.pick(this,"Ошибка загрузки: ","Download failed: ")+error;
             report(result,true,error);

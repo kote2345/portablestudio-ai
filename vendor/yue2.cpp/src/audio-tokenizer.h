@@ -213,6 +213,7 @@ static bool atok_features(AudioTokenizer *     m,
     const int          chunk = m->cfg.chunk_seconds * MERT_SAMPLE_RATE;
     std::vector<float> frames;
     for (int s = 0; s < n_samples; s += chunk) {
+        if (yue_task_cancelled()) return false;
         int n = std::min(chunk, n_samples - s);
         if (n < MERT_SAMPLE_RATE) {
             break;
@@ -310,6 +311,7 @@ static bool atok_codes(AudioTokenizer *           m,
     std::vector<float>   window((size_t) W * C);
     std::vector<int32_t> pred((size_t) W);
     for (int s0 : starts) {
+        if (yue_task_cancelled()) return false;
         int n = std::min(W, T - s0);
         std::fill(window.begin(), window.end(), 0.0f);
         std::copy(features.begin() + (size_t) s0 * C, features.begin() + (size_t) (s0 + n) * C, window.begin());

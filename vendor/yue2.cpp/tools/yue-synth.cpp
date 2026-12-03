@@ -67,6 +67,16 @@ static void print_usage(const char * prog) {
             prog);
 }
 
+#ifdef YUE_ANDROID
+static ModelStore * android_retained_store = nullptr;
+static std::string android_retained_device;
+void yue_android_release_models() {
+    if (android_retained_store) store_free(android_retained_store);
+    android_retained_store = nullptr;
+    android_retained_device.clear();
+}
+#endif
+
 int main(int argc, char ** argv) {
     if (argc < 2) {
         print_usage(argv[0]);
@@ -81,6 +91,7 @@ int main(int argc, char ** argv) {
     const char *       latent_path = nullptr;
     const char *       out_path    = nullptr;
     Yue2PipelineParams params;
+    bool keep_loaded = false;
 
     Yue2Request r;
     request_init(&r);
@@ -126,6 +137,8 @@ int main(int argc, char ** argv) {
             params.vae_halo = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--no-fa")) {
             params.no_fa = true;
+        } else if (!strcmp(argv[i], "--keep-loaded")) {
+            keep_loaded = true;
         } else if (!strcmp(argv[i], "--clamp-fp16")) {
             params.clamp_fp16 = true;
         } else if (!strcmp(argv[i], "--dump") && !last) {
@@ -157,12 +170,30 @@ int main(int argc, char ** argv) {
 
     // Model loads go through the store in STRICT policy: at most one half of
     // the backbone resident at a time, the cache staying between them
-    ModelStore * store = store_create(EVICT_STRICT);
+    ModelStore * store = nullptr;
+#ifdef YUE_ANDROID
+    const std::string selected_device = device ? device : "";
+    if (!keep_loaded || android_retained_device != selected_device) yue_android_release_models();
+    if (keep_loaded) {
+        if (!android_retained_store) {
+            android_retained_store = store_create(EVICT_NEVER);
+            android_retained_device = selected_device;
+        }
+        store = android_retained_store;
+    } else
+#endif
+    store = store_create(keep_loaded ? EVICT_NEVER : EVICT_STRICT);
+    const auto free_store = [&]() {
+#ifdef YUE_ANDROID
+        if (store == android_retained_store) return;
+#endif
+        store_free(store);
+    };
 
     Yue2Pipeline pipeline;
     pipeline.store = store;
     if (!pipeline_configure(&pipeline, model_path, vae_path, params)) {
-        store_free(store);
+        free_store();
         return 1;
     }
 
@@ -173,11 +204,11 @@ int main(int argc, char ** argv) {
 #endif
                            )) {
         pipeline_free(&pipeline);
-        store_free(store);
+        free_store();
         return 1;
     }
     pipeline_free(&pipeline);
-    store_free(store);
+    free_store();
 
     // A single track lands on the paths as given; a batch numbers each path
     // with song then variation index: song.mp3 -> song00.mp3. Every track
