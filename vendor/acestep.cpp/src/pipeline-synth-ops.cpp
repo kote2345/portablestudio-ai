@@ -899,12 +899,23 @@ int ops_vae_decode(const AceSynth * ctx,
     int                T_audio_max = T_latent * 1920;
     std::vector<float> audio(2 * T_audio_max);
 
+#ifdef ACE_ANDROID
+    extern void ace_android_preview_source(const float *, int, int, int) __attribute__((weak));
+    if (ace_android_preview_source)
+        ace_android_preview_source(have_region && !s.padded_src.empty() ? s.padded_src.data() : nullptr,
+            (int)(s.padded_src.size()/2), s.repaint_t0*1920, s.repaint_t1*1920);
+#endif
     for (int b = 0; b < batch_n; b++) {
         float * dit_out = s.output.data() + b * s.Oc * s.T;
 
         s.timer.reset();
         int T_audio = vae_ggml_decode_tiled(vae, dit_out, T_latent, audio.data(), T_audio_max, ctx->params.vae_chunk,
                                             ctx->params.vae_overlap, cancel, cancel_data);
+#ifdef ACE_ANDROID
+        if (b == batch_n - 1 || T_audio < 0) {
+            if (ace_android_preview_source) ace_android_preview_source(nullptr,0,0,0);
+        }
+#endif
         if (T_audio < 0) {
             if (cancel && cancel(cancel_data)) {
                 fprintf(stderr, "[VAE-Decode Batch%d] Cancelled\n", b);

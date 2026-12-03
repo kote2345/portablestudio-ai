@@ -2661,7 +2661,7 @@ public class MainActivity extends Activity {
         Models.Item[] chosen = selected.clone();
         final File previewFile;
         final LivePreviewSession preview;
-        if (GenerationSettings.previewEnabled(this) && task.equals("text2music")) {
+        if (GenerationSettings.previewEnabled(this)) {
             if (livePreview != null) livePreview.close();
             for (WavePlayer player : batchPlayers) player.release();
             batchPlayers.clear();
@@ -2798,7 +2798,7 @@ public class MainActivity extends Activity {
                     .put("text_encoder", chosen[1].name)
                     .put("generation_seconds", (android.os.SystemClock.elapsedRealtime() - generationStart) / 1000);
                 org.json.JSONArray results=new org.json.JSONArray();
-                for(int n=0;n<lmBatch*batch;n++){
+                for(int n=0;n<(runLm?lmBatch:1)*batch;n++){
                     int i=n/batch,j=n%batch;
                     File song=new File(dir,base+(runLm?Integer.toString(i):"")+j+(outputFormat.equals("mp3")?".mp3":".wav"));
                     if(!song.isFile() || song.length()<=44)throw new Exception("Output missing: "+song.getName());

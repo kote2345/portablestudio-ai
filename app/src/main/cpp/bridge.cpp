@@ -20,6 +20,12 @@ static std::string adapters_path;
 static std::string source_path;
 static std::string reference_path;
 static AudioPreview preview;
+static const float * previewSource = nullptr;
+static int previewSourceFrames = 0, previewRegionStart = 0, previewRegionEnd = 0;
+void ace_android_preview_source(const float * source, int frames, int start, int end) {
+    previewSource = source; previewSourceFrames = frames;
+    previewRegionStart = start; previewRegionEnd = end;
+}
 static std::atomic<bool> cancelled{false};
 
 extern "C" JNIEXPORT void JNICALL
@@ -33,7 +39,17 @@ Java_com_acestep_mobile_Engine_setPreviewPath(JNIEnv * env, jclass, jstring path
 
 // Preview only: final output retains its original full-track normalization.
 void ace_android_audio_chunk(const float * left, const float * right, int count, int offset, int total) {
-    if (!cancelled.load()) preview.write(left, right, count, offset, total);
+    if (cancelled.load()) return;
+    if (!previewSource) { preview.write(left, right, count, offset, total); return; }
+    std::vector<float> l(left,left+count), r(right,right+count);
+    for (int i=0;i<count;i++) {
+        const int frame=offset+i;
+        if (frame<previewSourceFrames && (frame<previewRegionStart || frame>=previewRegionEnd)) {
+            l[i]=previewSource[(size_t)frame*2];
+            r[i]=previewSource[(size_t)frame*2+1];
+        }
+    }
+    preview.write(l.data(),r.data(),count,offset,total);
 }
 
 extern "C" JNIEXPORT void JNICALL
