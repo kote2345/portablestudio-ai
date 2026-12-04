@@ -45,12 +45,20 @@ No generation server or account is required.
 
 ### LeVo 2
 
+> **Experimental, testing only. Requires a device with at least 16 GB of RAM.**
+> Generation is extremely slow, even on the NPU, and is not practical for
+> everyday music generation on a phone.
+
 - Generate music from a text description, with lyrics or as an instrumental.
 - Choose Medium or Large LeLM models and matching Flow and VAE components.
 - Customize duration, seed, sampling, CFG and Flow generation settings.
 - Use CPU or Qualcomm Hexagon NPU.
 
 ### MiniMax Music 3
+
+> **Experimental, testing only. Requires a device with at least 16 GB of RAM.**
+> Generation is extremely slow, even on the NPU, and is not practical for
+> everyday music generation on a phone.
 
 - Generate music from a text description and lyrics.
 - Select GGUF components for the language model, depth decoder, DiT and VAE.
@@ -88,6 +96,24 @@ Tested on **Snapdragon 8 Gen 3**, **Snapdragon 8 Gen 5**,
 Requires Android 9 or later and an arm64 device. Models can require several
 gigabytes of storage and substantial memory; performance depends on the
 device and selected model.
+
+### Music Generation Performance
+
+User-measured results and completed runs recovered from device logs.
+All times use **minutes:seconds**. Time to first audio
+preview is measured from the start of generation; generation time is the total
+time to complete the track. Results may vary with device temperature and settings.
+
+| Model | Hardware | Backend | Track duration | Steps | CFG scale | Generation time | Time to first audio preview |
+| --- | --- | --- | --- | ---: | ---: | --- | --- |
+| ACE-Step 1.5 Turbo Q8, without LM | Snapdragon 8 Elite Gen 5 | NPU | 3:00 | 4 | 1 | 1:25 | 0:36 |
+| ACE-Step 1.5 Turbo Q8 + 0.6B Q8 LM | Snapdragon 8 Elite Gen 5 | NPU | 3:00 | 4 | 1 | 2:19 | 1:12 |
+| ACE-Step 1.5 XL Turbo Q8, without LM | Snapdragon 8 Elite Gen 5 | NPU | 3:00 | 4 | 1 | 2:43 | Not recorded |
+| YuE2 3B Q8, with full ABC score planning | Snapdragon 8 Elite Gen 5 | NPU | 3:00 | 4 | 1 | 5:30 | 4:55 |
+| YuE2 3B Q8, without score planning | Snapdragon 8 Elite Gen 5 | NPU | 3:00 | 4 | 1 | 4:36 | 3:58 |
+| HeartMuLa Q8 | Snapdragon 8 Elite Gen 5 | NPU | 3:00 | 4 | 1 | 6:38 | 5:58 |
+| MiniMax Music 3, LM Q5_K_M + DiT Q4_K_M | Snapdragon 8 Elite Gen 5 | NPU | 0:05 | 3 | 1 | 0:54 | Not recorded |
+| LeVo 2 Medium Q4_K_M + Flow Q4_K_M | Snapdragon 8 Elite Gen 5 | NPU | 2:01 | 3 | 1 | 33:13 | Not recorded |
 
 ## Building
 
