@@ -87,7 +87,7 @@ static ggml_backend_t cpu_backend_new(int n_threads) {
 static void mm3_ggml_log(enum ggml_log_level level, const char * text, void * user_data) {
     (void) user_data;
     // Debug chatter (CUDA graph reuse and friends) stays silent
-    if (level == GGML_LOG_LEVEL_DEBUG) {
+    if (level == GGML_LOG_LEVEL_DEBUG && !std::getenv("MM3_DEBUG_GGML")) {
         return;
     }
     static char last[256] = { 0 };

@@ -24,6 +24,8 @@ final class Models {
         new Item("acestep-v15-turbo-Q4_K_M.gguf", 1445710272L, "55b4d8514850f3d0f82536f37e99673aaf48df802b5ae5b153eea32a2e2daa5e"),
         new Item("vae-BF16.gguf", 337420928L, "0599862ac5d15cd308e1d2e368373aea6c02e25ebd1737ad4a4562a0901b0ef8")
     };
+    static final Item HEARTMULA = new Item("heartmula-q8_0.gguf",7659674144L,
+        "8262fa15b06651fb8f8549fa1b8e506bcf45e21d29439b62ae25e10599ed91b3");
     interface Progress { void update(String text); }
     static boolean present(File dir, Item[] items) {
         for (Item item : items) if (item == null || new File(dir, item.name).length() != item.size) return false;
@@ -45,8 +47,10 @@ final class Models {
         return catalog(repo,yue);
     }
     static Item[] miniMaxCatalog() throws Exception { return catalog("MiniMax-Music3-GGUF",false); }
+    static Item[] heartMuLaCatalog() throws Exception { return catalog("themindstudio/HeartMuLa-GGUF",false); }
+    static boolean isHeartMuLa(String name) { return name!=null && name.startsWith("heartmula-") && name.endsWith(".gguf"); }
     private static Item[] catalog(String repo,boolean yue) throws Exception {
-        URL url = new URL("https://huggingface.co/api/models/Serveurperso/" + repo + "/tree/main?recursive=false&expand=false&limit=1000");
+        URL url = new URL("https://huggingface.co/api/models/" + (repo.contains("/")?repo:"Serveurperso/"+repo) + "/tree/main?recursive=false&expand=false&limit=1000");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setConnectTimeout(30000); conn.setReadTimeout(60000);
         if (conn.getResponseCode() != 200) throw new Exception("Каталог HTTP " + conn.getResponseCode());
@@ -63,7 +67,8 @@ final class Models {
         for (int i = 0; i < array.length(); i++) {
             JSONObject obj = array.getJSONObject(i); String name = obj.optString("path");
             JSONObject lfs = obj.optJSONObject("lfs");
-            boolean supported = repo.equals("MiniMax-Music3-GGUF") ? miniMaxKind(name)>=0 : yue ? yueKind(name) >= 0 : kind(name) >= 0;
+            boolean supported = repo.equals("themindstudio/HeartMuLa-GGUF") ? isHeartMuLa(name) :
+                repo.equals("MiniMax-Music3-GGUF") ? miniMaxKind(name)>=0 : yue ? yueKind(name) >= 0 : kind(name) >= 0;
             if (!supported || !name.endsWith(".gguf") || name.contains("/") || lfs == null) continue;
             String sha = lfs.optString("oid"); long size = obj.optLong("size");
             if (sha.matches("[0-9a-f]{64}") && size > 0) result.add(new Item(name, size, sha));
@@ -120,6 +125,7 @@ final class Models {
             if (dir.getUsableSpace() < item.size - offset + 32L * 1024 * 1024) throw new Exception("Недостаточно свободного места");
             if (offset < item.size) {
                 String base=family.equals("LeVo")?"https://huggingface.co/ckadirt/LeVo2-GGUF/resolve/"+LevoService.REV+"/":
+                    family.equals("HeartMuLa")?"https://huggingface.co/themindstudio/HeartMuLa-GGUF/resolve/main/":
                     "https://huggingface.co/Serveurperso/"+(family.equals("MiniMax")?"MiniMax-Music3-GGUF":family.equals("YuE2")?"YuE2-GGUF":"ACE-Step-1.5-GGUF")+"/resolve/main/";
                 URL url = new URL(base + item.name);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();

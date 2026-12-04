@@ -1066,6 +1066,20 @@ extern "C" {
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
 
+    // F32 -> BF16 -> F32 round trip, including widening F16/BF16 inputs.
+    GGML_API struct ggml_tensor * ggml_round_bf16(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * a);
+
+    // Rotate singleton innermost even/odd lanes and interleave the pair.
+    // All inputs have identical shapes and F32 type; ne[0] must be one.
+    GGML_API struct ggml_tensor * ggml_rope_interleaved_pairs(
+            struct ggml_context * ctx,
+            struct ggml_tensor  * even,
+            struct ggml_tensor  * odd,
+            struct ggml_tensor  * cos,
+            struct ggml_tensor  * sin);
+
     GGML_API struct ggml_tensor * ggml_round(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);

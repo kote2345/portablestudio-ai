@@ -128,6 +128,8 @@ enum htp_op_code {
 
     HTP_OP_UNARY_SIN,
     HTP_OP_COL2IM_1D,
+    HTP_OP_UNARY_COS,
+    HTP_OP_UNARY_ROUND,
     HTP_OP_INVALID
 };
 

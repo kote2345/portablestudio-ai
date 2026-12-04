@@ -12,6 +12,14 @@ import java.util.function.Consumer;
 
 /** One console appearance and scroll policy for model families. */
 final class EngineConsole extends ScrollView {
+    static String readTail(java.io.File file) {
+        if(file==null)return "";
+        try(java.io.RandomAccessFile input=new java.io.RandomAccessFile(file,"r")){
+            input.seek(Math.max(0,input.length()-12000));
+            byte[] data=new byte[(int)(input.length()-input.getFilePointer())];input.readFully(data);
+            return new String(data,java.nio.charset.StandardCharsets.UTF_8);
+        }catch(java.io.IOException ignored){return "";}
+    }
     final TextView text;
     private boolean touching;
     private final Consumer<Boolean> touchChanged;

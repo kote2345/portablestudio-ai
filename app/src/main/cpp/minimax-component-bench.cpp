@@ -16,6 +16,17 @@ int main(int argc,char ** argv){
     std::uniform_real_distribution<float> dist(-.1f,.1f);
     auto input=[&](size_t n){std::vector<float> v(n);for(float & x:v)x=dist(rng);return v;};
     Timer total;
+    const char * repeatsEnv=std::getenv("MM3_BENCH_REPEATS");
+    const int repeats=repeatsEnv?std::max(2,std::min(100,std::atoi(repeatsEnv))):6;
+    const char * cfgEnv=std::getenv("MM3_BENCH_CFG");
+    const float cfg=cfgEnv?std::strtof(cfgEnv,nullptr):1.5f;
+    auto dump=[](const std::vector<float> & values){
+        const char * path=std::getenv("MM3_BENCH_OUTPUT");
+        if(!path)return true;
+        FILE * file=fopen(path,"wb");if(!file)return false;
+        bool ok=fwrite(values.data(),sizeof(float),values.size(),file)==values.size();
+        fclose(file);return ok;
+    };
     if(component=="lm"){
         Qwen3LM lm;
         if(!qw3lm_load(&lm,argv[2],512,2))return 2;
@@ -24,18 +35,25 @@ int main(int argc,char ** argv){
         auto embeddings=input((size_t)2*lm.cfg.hidden_size);
         qw3lm_forward(&lm,tokens.data(),32,0,logits.data(),nullptr,hidden.data());
         qw3lm_forward(&lm,tokens.data(),32,1,logits.data(),nullptr,hidden.data());
-        for(int i=0;i<6;i++){Timer t;
+        for(int i=0;i<repeats;i++){Timer t;
             qw3lm_forward_batch(&lm,nullptr,sets.data(),2,logits.data(),0,0,embeddings.data(),hidden.data());
             fprintf(stderr,"[Bench] lm iteration=%d ms=%.3f\n",i,t.ms());
         }
+        if(!dump(logits))return 4;
         qw3lm_free(&lm);
     }else if(component=="depth"){
         DepthDecoder model={};if(!model.load(argv[2]))return 2;
         auto seq=input(2*2*4096);std::vector<float> u(7,.4f),hidden(7*4096);int codes[7];
-        for(int i=0;i<6;i++){Timer t;
-            if(!model.forward_frame(seq.data(),u.data(),1.0f,50,1,codes,hidden.data()))return 3;
+        for(int i=0;i<repeats;i++){Timer t;
+            if(!model.forward_frame(seq.data(),u.data(),cfg,50,1,codes,hidden.data()))return 3;
             fprintf(stderr,"[Bench] depth iteration=%d ms=%.3f\n",i,t.ms());
+            if(i==repeats-1){
+                fprintf(stderr,"[Bench] depth codes");
+                for(int code:codes)fprintf(stderr," %d",code);
+                fprintf(stderr,"\n");
+            }
         }
+        if(!dump(hidden))return 4;
         model.free();
     }else if(component=="dit"){
         DiT model={};if(!model.load(argv[2]))return 2;

@@ -72,6 +72,11 @@ final class MiniMaxPage {
         title.setSingleLine(true);
         caption=field(t("Описание","Description"),"caption","",3);
         lyrics=field(t("Текст песни","Lyrics"),"lyrics","[Verse]\n",4);
+        host.gap(generationView,8);
+        generationView.addView(host.lyricTags(lyrics,new String[]{
+            "[Intro]","[Verse]","[Pre-Chorus]","[Chorus]","[Post-Chorus]",
+            "[Bridge]","[Instrumental]","[Solo]","[Outro]"},false));
+        host.gap(generationView,12);
         duration=field(t("Длительность (сек)","Duration (seconds)"),"duration","30",1);
         steps=field(t("Шаги генерации","Generation steps"),"steps","30",1);
         seed=field("Seed","seed","-1",1);
@@ -149,11 +154,7 @@ final class MiniMaxPage {
             .setPositiveButton(t("Скачать","Download"),(d,w)->host.startModelDownload(item,"MiniMax",null)).show();
     }
     String readLog(){
-        File file=logFile;if(file==null)return "";
-        try(RandomAccessFile in=new RandomAccessFile(file,"r")){
-            in.seek(Math.max(0,in.length()-12000));byte[] data=new byte[(int)(in.length()-in.getFilePointer())];in.readFully(data);
-            return new String(data,StandardCharsets.UTF_8);
-        }catch(IOException ignored){return "";}
+        return EngineConsole.readTail(logFile);
     }
     void save(){for(java.util.Map.Entry<String,EditText> field:fields.entrySet())prefs().edit().putString(field.getKey(),field.getValue().getText().toString()).apply();}
     void close(){closed=true;handler.removeCallbacks(progress);worker.shutdown();}
@@ -199,27 +200,8 @@ final class MiniMaxPage {
         });
     }
     private void showPicker(int kind,Models.Item[] catalog) {
-                    if(host.isFinishing() || host.isDestroyed())return;
-                    LinearLayout rows=host.column();
-                    final android.app.Dialog[] dialog={null};
-                    for(Models.Item item:catalog){
-                        if(Models.miniMaxKind(item.name)!=kind)continue;
-                        boolean present=new File(dir(),item.name).length()==item.size;
-                        boolean chosen=selected[kind]!=null && selected[kind].name.equals(item.name);
-                        LinearLayout row=host.column();int padding=StudioUi.dp(host,14);
-                        row.setPadding(padding,padding,padding,padding);
-                        row.setBackground(StudioUi.surface(host,chosen?Color.rgb(52,40,82):StudioUi.BG,16,true));
-                        row.addView(host.label(item.name,15,StudioUi.PAGE_TEXT,true));
-                        TextView info=host.label(String.format(Locale.ROOT,"%.2f GB · ",item.size/1e9)+
-                            t(present?"✓ На устройстве":"↓ Не скачана",present?"✓ On device":"↓ Not downloaded"),
-                            12,present?Color.rgb(113,220,169):StudioUi.PAGE_MUTED,false);
-                        row.addView(info);
-                        if(chosen)row.addView(host.label(t("Выбрана","Selected"),12,StudioUi.BRAND,true));
-                        row.setOnClickListener(v->{selectModel(kind,item);dialog[0].dismiss();});
-                        host.addModelActions(row,item,"MiniMax",kind,info);
-                        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=StudioUi.dp(host,8);rows.addView(row,p);
-                    }
-                    dialog[0]=StudioUi.showPanel(host,names[kind],rows);
+        EngineModelPicker.show(host,names[kind],catalog,item->Models.miniMaxKind(item.name)==kind,
+            selected[kind]==null?"":selected[kind].name,"MiniMax",kind,item->selectModel(kind,item));
     }
     private void loadCatalog(){
         if(host.yueToolsBusy())return;
@@ -286,7 +268,7 @@ final class MiniMaxPage {
                 host.runOnUiThread(()->{
                     status.setText(t("Трек готов","Track ready"));results.removeAllViews();
                     WavePlayer player=new WavePlayer(host);player.setFile(output);
-                    TrackOutput row=TrackOutput.addTo(results,player,0,1);row.setExport(()->host.exportMiniMax(output));
+                    TrackOutput row=TrackOutput.addTo(results,player,0,1);row.setExport(()->host.exportNativeTrack(output));
                 });
             }catch(Exception e){GenerationService.failure=e.toString();host.runOnUiThread(()->{status.setText(t("Ошибка генерации","Generation failed"));host.showError("MiniMax",e.toString());});}
         });}catch(Exception e){GenerationService.minimax=false;host.showError("MiniMax",e.toString());}

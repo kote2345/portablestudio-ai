@@ -149,11 +149,12 @@ final class LibraryPage extends ContextWrapper {
             family="YuE2"; model=meta.optString("model","");
         }
         if((family.equalsIgnoreCase("YuE2") || family.equalsIgnoreCase("LeVo 2")) && model.isEmpty())model=meta.optString("model","");
+        if(family.equalsIgnoreCase("HeartMuLa"))model=meta.optString("model_name",new File(meta.optString("model","")).getName());
         String unknown=t("Неизвестно","Unknown");
         TextView summary = text("♫  " + duration + "  ·  " + String.format(Locale.ROOT,"%.1f MB",audio.length()/1048576.0) +
             "  ·  " + meta.optString("backend","—") + "  ·  " + (family.isEmpty()?unknown:family),13);
         summary.setTextColor(StudioUi.PAGE_MUTED); card.addView(summary);
-        TextView modelLine=text((family.equalsIgnoreCase("LeVo 2") ? "LeLM: " : family.equalsIgnoreCase("YuE2") ? "YuE2-3B: " : "DiT: ")+(model.isEmpty()?unknown:model),12);
+        TextView modelLine=text((family.equalsIgnoreCase("HeartMuLa") ? "HeartMuLa: " : family.equalsIgnoreCase("LeVo 2") ? "LeLM: " : family.equalsIgnoreCase("YuE2") ? "YuE2-3B: " : "DiT: ")+(model.isEmpty()?unknown:model),12);
         modelLine.setTextColor(StudioUi.PAGE_MUTED); card.addView(modelLine);
         TextView filename=text(audio.getName(),11); filename.setTextColor(StudioUi.PAGE_MUTED); card.addView(filename);
         View.OnLongClickListener details = v -> { details(audio, meta); return true; };

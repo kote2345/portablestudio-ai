@@ -14,6 +14,8 @@ public final class GenerationService extends Service {
     private static Runnable pending;
     static volatile boolean active, yue, cancelled;
     static volatile boolean minimax;
+    static volatile boolean heartmula;
+    static volatile java.io.File nativeLogFile;
     static volatile String status="", log="";
     static volatile int percent=-1;
     static volatile long started, elapsed;
@@ -21,12 +23,13 @@ public final class GenerationService extends Service {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private PowerManager.WakeLock wake;
-    private static final Pattern STEPS=Pattern.compile("\\[(?:DiT|NAR)\\] Step (\\d+)/(\\d+)");
+    private static final Pattern STEPS=Pattern.compile("\\[(?:DiT|NAR|AR)\\] (?:Step|Frame) (\\d+)/(\\d+)");
 
     static void submit(Context context,boolean family,Runnable job) {
         synchronized(LOCK) {
             if(active)throw new IllegalStateException("Generation already running");
             active=true;yue=family;cancelled=false;percent=-1;log="";failure=null;
+            nativeLogFile=null;
             status=UiText.pick(context,"Подготовка","Preparing");
             started=SystemClock.elapsedRealtime();elapsed=0;pending=job;
             try { context.startForegroundService(new Intent(context,GenerationService.class)); }
@@ -36,14 +39,14 @@ public final class GenerationService extends Service {
     static void cancelJob() {
         if(!active)return;
         cancelled=true;
-        if(minimax)MiniMaxEngine.cancel();else if(yue)YueEngine.cancel();else Engine.cancel();
+        if(heartmula)HeartMuLaEngine.cancel();else if(minimax)MiniMaxEngine.cancel();else if(yue)YueEngine.cancel();else Engine.cancel();
     }
     private Notification notification(boolean running) {
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         Notification.Builder b=new Notification.Builder(this,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle((minimax?"MiniMax Music 3":yue?"YuE2":"ACE-Step")+" · "+status)
+            .setContentTitle((heartmula?"HeartMuLa":minimax?"MiniMax Music 3":yue?"YuE2":"ACE-Step")+" · "+status)
             .setContentText(String.format(java.util.Locale.ROOT,"%d:%02d · %s",elapsed/60,elapsed%60,
                 percent<0?UiText.pick(this,"Выполняется","Working"):percent+"%"))
             .setContentIntent(open).setOnlyAlertOnce(true).setOngoing(running);
@@ -60,7 +63,7 @@ public final class GenerationService extends Service {
             if(!active)return;
             elapsed=(SystemClock.elapsedRealtime()-started)/1000;
             try {
-                log=minimax?"":yue?YueEngine.logTail():Engine.logTail();
+                log=heartmula?EngineConsole.readTail(nativeLogFile):minimax?"":yue?YueEngine.logTail():Engine.logTail();
                 Matcher m=STEPS.matcher(log);int p=-1;
                 while(m.find()){
                     int total=Integer.parseInt(m.group(2));
@@ -112,6 +115,7 @@ public final class GenerationService extends Service {
                 stopForeground(false);
                 ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(ID,notification(false));
                 minimax=false;
+                heartmula=false;nativeLogFile=null;
                 stopSelf();
             });}
         });

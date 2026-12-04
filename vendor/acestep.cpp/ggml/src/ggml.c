@@ -2949,6 +2949,33 @@ struct ggml_tensor * ggml_ceil_inplace(
 
 //ggml_round
 
+// Composite forms of the audio.cpp operations. Existing backend kernels handle
+// these graphs; no operation IDs, dispatch tables or existing kernels change.
+struct ggml_tensor * ggml_round_bf16(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * a) {
+    GGML_ASSERT(a->type == GGML_TYPE_F32 || a->type == GGML_TYPE_F16 || a->type == GGML_TYPE_BF16);
+    GGML_ASSERT(ggml_is_contiguous_rows(a));
+    return ggml_cast(ctx, ggml_cast(ctx, a, GGML_TYPE_BF16), GGML_TYPE_F32);
+}
+
+struct ggml_tensor * ggml_rope_interleaved_pairs(
+        struct ggml_context * ctx,
+        struct ggml_tensor  * even,
+        struct ggml_tensor  * odd,
+        struct ggml_tensor  * cos,
+        struct ggml_tensor  * sin) {
+    GGML_ASSERT(even->type == GGML_TYPE_F32 && odd->type == GGML_TYPE_F32);
+    GGML_ASSERT(cos->type == GGML_TYPE_F32 && sin->type == GGML_TYPE_F32);
+    GGML_ASSERT(even->ne[0] == 1);
+    GGML_ASSERT(ggml_are_same_shape(even, odd));
+    GGML_ASSERT(ggml_are_same_shape(even, cos));
+    GGML_ASSERT(ggml_are_same_shape(even, sin));
+    struct ggml_tensor * re = ggml_sub(ctx, ggml_mul(ctx, even, cos), ggml_mul(ctx, odd, sin));
+    struct ggml_tensor * im = ggml_add(ctx, ggml_mul(ctx, odd, cos), ggml_mul(ctx, even, sin));
+    return ggml_concat(ctx, re, im, 0);
+}
+
 struct ggml_tensor * ggml_round(
         struct ggml_context * ctx,
         struct ggml_tensor  * a) {

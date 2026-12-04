@@ -795,6 +795,18 @@ static void ggml_backend_hexagon_buffer_set_tensor_n(ggml_backend_buffer_t buffe
     }
 }
 
+static void ggml_backend_hexagon_buffer_memset_tensor(ggml_backend_buffer_t buffer,
+                                                     ggml_tensor * tensor,
+                                                     uint8_t value,
+                                                     size_t offset,
+                                                     size_t size) {
+    auto sbuf = (ggml_hexagon_shared_buffer *) buffer->context;
+    sbuf->sess->flush_sync();
+    GGML_ASSERT((ggml_hexagon_tensor_get_flags(tensor) & HTP_TENSOR_TILED) == 0);
+    GGML_ASSERT(offset <= ggml_nbytes(tensor) && size <= ggml_nbytes(tensor) - offset);
+    memset((char *) tensor->data + offset, value, size);
+}
+
 static void ggml_backend_hexagon_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
     auto sbuf = (ggml_hexagon_shared_buffer *) buffer->context;
     auto sess = sbuf->sess;
@@ -806,7 +818,7 @@ static ggml_backend_buffer_i ggml_backend_hexagon_buffer_interface = {
     /* .free_buffer     = */ ggml_backend_hexagon_buffer_free_buffer,
     /* .get_base        = */ ggml_backend_hexagon_buffer_get_base,
     /* .init_tensor     = */ ggml_backend_hexagon_buffer_init_tensor,
-    /* .memset_tensor   = */ NULL,
+    /* .memset_tensor   = */ ggml_backend_hexagon_buffer_memset_tensor,
     /* .set_tensor      = */ ggml_backend_hexagon_buffer_set_tensor,
     /* .get_tensor      = */ ggml_backend_hexagon_buffer_get_tensor,
     /* .set_tensor_2d   = */ ggml_backend_hexagon_buffer_set_tensor_2d,
@@ -866,7 +878,7 @@ static ggml_backend_buffer_i ggml_backend_hexagon_host_buffer_interface = {
     /* .free_buffer     = */ ggml_backend_hexagon_buffer_free_buffer,
     /* .get_base        = */ ggml_backend_hexagon_buffer_get_base,
     /* .init_tensor     = */ ggml_backend_hexagon_buffer_init_tensor,
-    /* .memset_tensor   = */ NULL,
+    /* .memset_tensor   = */ ggml_backend_hexagon_buffer_memset_tensor,
     /* .set_tensor      = */ ggml_backend_hexagon_host_buffer_set_tensor,
     /* .get_tensor      = */ ggml_backend_hexagon_host_buffer_get_tensor,
     /* .set_tensor_2d   = */ NULL,

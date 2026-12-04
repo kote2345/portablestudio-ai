@@ -1070,6 +1070,56 @@ static void tile_sin_f32(void * restrict dst, const void * restrict src, uint32_
     sin_vector_f32(out,in,tw);
 }
 
+static void round_f32(const void * restrict src, void * restrict dst, const uint32_t num_rows,
+                      const struct htp_unary_context * uctx) {
+    htp_unary_op_preamble;
+    for (uint32_t ir = 0; ir < num_rows; ir++) {
+        const float * in = (const float *) ((const uint8_t *) src + ir * src0_row_size_aligned);
+        float * out = (float *) ((uint8_t *) dst + ir * dst_row_size_aligned);
+        for (uint32_t i = 0; i < ne0; ++i) out[i] = roundf(in[i]);
+    }
+}
+static void tile_round_f32(void * restrict dst, const void * restrict src, uint32_t tw,
+                           const struct htp_unary_context * uctx) {
+    (void) uctx;
+    const float * in = (const float *)src;
+    float * out = (float *)dst;
+    for (uint32_t i = 0; i < tw; ++i) out[i] = roundf(in[i]);
+}
+
+static void cos_vector_f32(float * out, const float * in, uint32_t count) {
+    uint32_t i = 0;
+    for (; i + 32 <= count; i += 32) {
+        HVX_Vector x = hvx_vmemu(in + i);
+        HVX_Vector mag = Q6_V_vand_VV(x, Q6_V_vsplat_R(0x7fffffff));
+        for (unsigned shift = 4; shift < 128; shift <<= 1)
+            mag = Q6_Vw_vmax_VwVw(mag, Q6_V_vror_VR(mag, shift));
+        uint32_t max_bits = (uint32_t) Q6_R_vextract_VR(mag, 0);
+        if (max_bits <= 0x43000000u) {
+            HVX_Vector cosine, sine;
+            hvx_vec_sincos_impl_f32(x, &cosine, &sine, 1);
+            hvx_vmemu(out + i) = cosine;
+        } else {
+            for (uint32_t j = 0; j < 32; ++j) out[i+j] = cosf(in[i+j]);
+        }
+    }
+    for (; i < count; ++i) out[i] = cosf(in[i]);
+}
+static void cos_f32(const void * restrict src, void * restrict dst, const uint32_t num_rows,
+                    const struct htp_unary_context * uctx) {
+    htp_unary_op_preamble;
+    for (uint32_t ir = 0; ir < num_rows; ir++) {
+        const float * in = (const float *) ((const uint8_t *) src + ir * src0_row_size_aligned);
+        float * out = (float *) ((uint8_t *) dst + ir * dst_row_size_aligned);
+        cos_vector_f32(out, in, ne0);
+    }
+}
+static void tile_cos_f32(void * restrict dst, const void * restrict src, uint32_t tw,
+                         const struct htp_unary_context * uctx) {
+    (void) uctx;
+    cos_vector_f32((float *)dst, (const float *)src, tw);
+}
+
 static void log_f32(const void * restrict src,
                     void * restrict dst,
                     const uint32_t num_rows,
@@ -1948,6 +1998,8 @@ static int execute_op_unary(struct htp_ops_context * octx) {
         case HTP_OP_UNARY_ABS:       op_type = is_f16 ? "abs-f16"      : "abs-f32";          break;
         case HTP_OP_UNARY_LOG:       op_type = is_f16 ? "log-f16"      : "log-f32";          break;
         case HTP_OP_UNARY_SIN:       op_type = "sin-f32"; break;
+        case HTP_OP_UNARY_COS:       op_type = "cos-f32"; break;
+        case HTP_OP_UNARY_ROUND:     op_type = "round-f32"; break;
         case HTP_OP_UNARY_RELU:      op_type = "relu-f32";                                   break;
         case HTP_OP_UNARY_STEP:      op_type = is_f16 ? "step-f16"     : "step-f32";         break;
         case HTP_OP_UNARY_CEIL:      op_type = is_f16 ? "ceil-f16"     : "ceil-f32";         break;
@@ -2090,6 +2142,8 @@ static int execute_op_unary(struct htp_ops_context * octx) {
             case HTP_OP_UNARY_ABS:       compute_func = (void *) tile_abs_f32;            break;
             case HTP_OP_UNARY_LOG:       compute_func = (void *) tile_log_f32;            break;
             case HTP_OP_UNARY_SIN:       compute_func = (void *) tile_sin_f32;            break;
+            case HTP_OP_UNARY_COS:       compute_func = (void *) tile_cos_f32;            break;
+            case HTP_OP_UNARY_ROUND:     compute_func = (void *) tile_round_f32;          break;
             case HTP_OP_UNARY_RELU:      compute_func = (void *) tile_relu_f32;           break;
             case HTP_OP_UNARY_STEP:      compute_func = (void *) tile_step_f32;           break;
             case HTP_OP_UNARY_CEIL:      compute_func = (void *) tile_ceil_f32;           break;
@@ -2148,6 +2202,8 @@ static int execute_op_unary(struct htp_ops_context * octx) {
             case HTP_OP_UNARY_ABS:       compute_func = (void *) abs_f32;                 break;
             case HTP_OP_UNARY_LOG:       compute_func = (void *) log_f32;                 break;
             case HTP_OP_UNARY_SIN:       compute_func = (void *) sin_f32;                 break;
+            case HTP_OP_UNARY_COS:       compute_func = (void *) cos_f32;                 break;
+            case HTP_OP_UNARY_ROUND:     compute_func = (void *) round_f32;               break;
             case HTP_OP_UNARY_RELU:      compute_func = (void *) relu_f32;                break;
             case HTP_OP_UNARY_STEP:      compute_func = (void *) step_f32;                break;
             case HTP_OP_UNARY_CEIL:      compute_func = (void *) ceil_f32;                break;

@@ -17,6 +17,7 @@
 #include "htp-ops.h"
 #include "htp-tensor.h"
 #include "repeat-ops.h"
+#include "dma-copy.h"
 
 struct htp_repeat_context {
     struct htp_ops_context *               octx;
@@ -57,6 +58,7 @@ static void repeat_job_per_hvx(const htp_thread_t * th, unsigned int nth, unsign
     const uint32_t nb3 = dst->nb[3];
 
     const uint32_t nr0 = kparams->nr0;
+    const bool extended = htp_tensor_is_extended(src) || htp_tensor_is_extended(dst);
 
     const size_t row_bytes = ne00 * rctx->type_size;
 
@@ -81,15 +83,20 @@ static void repeat_job_per_hvx(const htp_thread_t * th, unsigned int nth, unsign
         const uint32_t k2 = fastmodulo(i2, ne02, &kparams->div_ne02);
         const uint32_t k3 = fastmodulo(i3, ne03, &kparams->div_ne03);
 
-        const uint8_t * src_row = (const uint8_t *) src->data + k1 * nb01 + k2 * nb02 + k3 * nb03;
-        uint8_t * dst_base      = (uint8_t *) dst->data + i1 * nb1 + i2 * nb2 + i3 * nb3;
+        const dma_addr_t src_row = src->data + (dma_addr_t) k1 * nb01 + (dma_addr_t) k2 * nb02 + (dma_addr_t) k3 * nb03;
+        const dma_addr_t dst_base = dst->data + (dma_addr_t) i1 * nb1 + (dma_addr_t) i2 * nb2 + (dma_addr_t) i3 * nb3;
 
         // Tile along dimension 0
         for (uint32_t i0 = 0; i0 < nr0; i0++) {
-            uint8_t * dst_ptr = dst_base + i0 * ne00 * nb0;
-            memcpy(dst_ptr, src_row, row_bytes);
+            const dma_addr_t dst_ptr = dst_base + (dma_addr_t) i0 * ne00 * nb0;
+            if (extended) {
+                dma_cpy_sametype_reshape_contig(th->dma_q, dst_ptr, src_row, row_bytes);
+            } else {
+                memcpy((void *)(uintptr_t)dst_ptr, (const void *)(uintptr_t)src_row, row_bytes);
+            }
         }
     }
+    if (extended) dma_queue_flush(th->dma_q);
 
     htp_trace_event_stop(tr, HTP_TRACE_EVT_HVX_COMP, row_start);
 
@@ -110,10 +117,6 @@ int op_repeat(struct htp_ops_context * octx) {
         default:
             FARF(ERROR, "repeat: unsupported type %u\n", src0->type);
             return HTP_STATUS_NO_SUPPORT;
-    }
-
-    if (htp_tensor_is_extended(src0) || htp_tensor_is_extended(dst)) {
-        return HTP_STATUS_NO_SUPPORT;
     }
 
     const struct htp_repeat_kernel_params * kparams =

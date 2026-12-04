@@ -30,12 +30,18 @@ public class MainActivity extends Activity {
     private static final int PICK_ACE_REFERENCE = 24;
     private YueAudioTools yueAudioTools;
     private MiniMaxPage miniMaxPage;
+    private HeartMuLaPage heartMuLaPage;
+    private boolean heartMuLaFamily;
     private boolean miniMaxFamily;
-    void exportMiniMax(File file){libraryPage.export(file);}
+    void exportNativeTrack(File file){libraryPage.export(file);}
     void pickMiniMaxModel(int kind){
         if(!requireStorage()||yueToolsBusy())return;
         getSharedPreferences("minimax_settings",0).edit().putInt("pending_import",kind).apply();
         startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),47);
+    }
+    void pickHeartMuLaModel(){
+        if(!requireStorage()||yueToolsBusy())return;
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),48);
     }
     private TextView yueAudioToolsButton;
     private static final int GENERATION_SECTION_GAP_DP = 12;
@@ -67,6 +73,7 @@ public class MainActivity extends Activity {
             if(name==null)return;
             boolean done=intent.getBooleanExtra("done",false);
             if(miniMaxPage!=null)miniMaxPage.refresh();
+            if(heartMuLaPage!=null)heartMuLaPage.refresh();
             if(yueAudioTools!=null)yueAudioTools.updateDownloadProgress();
             updateYueAudioToolsButton();
             if(yuePairRefresh!=null)yuePairRefresh.run();
@@ -262,7 +269,7 @@ public class MainActivity extends Activity {
             if(levoFamily && (tab==0 || tab==1))levoPage.onShown();
         }
         if (settingsPage != null) settingsPage.setVisibility(tab == 3 ? View.VISIBLE : View.GONE);
-        if(miniMaxFamily){
+        if(miniMaxFamily || heartMuLaFamily){
             if(modelsPage!=null)modelsPage.setVisibility(View.GONE);
             if(generationPage!=null)generationPage.setVisibility(View.GONE);
             if(yueModelsPage!=null)yueModelsPage.setVisibility(View.GONE);
@@ -270,9 +277,14 @@ public class MainActivity extends Activity {
             if(levoPage!=null){levoPage.modelsView.setVisibility(View.GONE);levoPage.generationView.setVisibility(View.GONE);}
         }
         if(miniMaxPage!=null){
-            miniMaxPage.modelsView.setVisibility(tab==0 && miniMaxFamily?View.VISIBLE:View.GONE);
-            miniMaxPage.generationView.setVisibility(tab==1 && miniMaxFamily?View.VISIBLE:View.GONE);
+            miniMaxPage.modelsView.setVisibility(tab==0 && miniMaxFamily && !heartMuLaFamily?View.VISIBLE:View.GONE);
+            miniMaxPage.generationView.setVisibility(tab==1 && miniMaxFamily && !heartMuLaFamily?View.VISIBLE:View.GONE);
             if(miniMaxFamily)miniMaxPage.onShown();
+        }
+        if(heartMuLaPage!=null){
+            heartMuLaPage.modelsView.setVisibility(tab==0 && heartMuLaFamily?View.VISIBLE:View.GONE);
+            heartMuLaPage.generationView.setVisibility(tab==1 && heartMuLaFamily?View.VISIBLE:View.GONE);
+            if(heartMuLaFamily)heartMuLaPage.onShown();
         }
         if (lastTrackView != null) lastTrackView.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
         if (lastExportView != null) lastExportView.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
@@ -406,6 +418,7 @@ public class MainActivity extends Activity {
         yueFamily = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("family_yue2", false);
         levoFamily = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("family_levo2", false);
         miniMaxFamily=getSharedPreferences("ui",MODE_PRIVATE).getBoolean("family_minimax",false);
+        heartMuLaFamily=getSharedPreferences("ui",MODE_PRIVATE).getBoolean("family_heartmula",false);
         if(getIntent().getBooleanExtra("open_levo",false))levoFamily=true;
         android.content.SharedPreferences yp=getSharedPreferences("yue_models",MODE_PRIVATE);
         for(int i=0;i<2;i++){
@@ -433,6 +446,7 @@ public class MainActivity extends Activity {
     private void showDownloadProgress(String name,String progress) {
         if(levoPage!=null)levoPage.showDownloadProgress(name,progress);
         if(miniMaxPage!=null)miniMaxPage.showDownloadProgress(name,progress);
+        if(heartMuLaPage!=null)heartMuLaPage.showDownloadProgress(name,progress);
         for(int i=0;i<selected.length;i++)if(modelChoices[i]!=null && selected[i]!=null && name.equals(selected[i].name))
             modelChoices[i].setText(name+"\n"+progress);
         for(int i=0;i<yueSelected.length;i++)if(yueChoiceButtons[i]!=null && yueSelected[i]!=null && name.equals(yueSelected[i].name))
@@ -458,10 +472,10 @@ public class MainActivity extends Activity {
             Toast.makeText(this, UiText.pick(this,"Дождитесь завершения текущей задачи","Wait for the current task to finish"),Toast.LENGTH_LONG).show();
             return;
         }
-        if(yueFamily==yue && !levoFamily && !miniMaxFamily)return;
+        if(yueFamily==yue && !levoFamily && !miniMaxFamily && !heartMuLaFamily)return;
         clearSessionTracks();
         saveSettings();
-        getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_yue2",yue).putBoolean("family_levo2",false).putBoolean("family_minimax",false).apply();
+        getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_yue2",yue).putBoolean("family_levo2",false).putBoolean("family_minimax",false).putBoolean("family_heartmula",false).apply();
         recreate();
     }
     void prepareNpuLibraries() throws java.io.IOException {
@@ -514,6 +528,15 @@ public class MainActivity extends Activity {
         }
         String family=meta.optString("family","");
         String model=meta.optString("model","");
+        if(family.equalsIgnoreCase("HeartMuLa")){
+            clearSessionTracks();
+            heartMuLaFamily=true;miniMaxFamily=false;levoFamily=false;yueFamily=false;
+            getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_heartmula",true)
+                .putBoolean("family_minimax",false).putBoolean("family_levo2",false).putBoolean("family_yue2",false).putInt("tab",1).apply();
+            if(heartMuLaPage!=null)heartMuLaPage.restore(meta);
+            recreate();return true;
+        }
+        heartMuLaFamily=false;getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_heartmula",false).apply();
         boolean targetLevo=family.equalsIgnoreCase("LeVo 2");
         boolean targetYue=family.equalsIgnoreCase("YuE2") || model.toLowerCase(Locale.ROOT).startsWith("yue2-");
         if(targetLevo!=levoFamily || (!targetLevo && (levoFamily || targetYue!=yueFamily)))clearSessionTracks();
@@ -1043,42 +1066,57 @@ public class MainActivity extends Activity {
         familySelector.addView(label(UiText.pick(this,"СЕМЕЙСТВО МОДЕЛЕЙ","MODEL FAMILY"),12,accent,true));
         gap(familySelector,8);
         LinearLayout familyButtons = new LinearLayout(this);
-        TextView aceButton = button("ACE-Step 1.5",!yueFamily && !levoFamily && !miniMaxFamily,v -> setFamily(false));
-        TextView yueButton = button("YuE2",yueFamily && !levoFamily && !miniMaxFamily,v -> setFamily(true));
-        TextView levoButton=button("LeVo 2",levoFamily && !miniMaxFamily,v -> {
+        familyButtons.setOrientation(LinearLayout.VERTICAL);
+        TextView aceButton = button("ACE-Step 1.5",!yueFamily && !levoFamily && !miniMaxFamily && !heartMuLaFamily,v -> setFamily(false));
+        TextView yueButton = button("YuE2",yueFamily && !levoFamily && !miniMaxFamily && !heartMuLaFamily,v -> setFamily(true));
+        TextView levoButton=button("LeVo 2",levoFamily && !miniMaxFamily && !heartMuLaFamily,v -> {
             if(busy || GenerationService.active)return;
-            if(levoFamily && !miniMaxFamily)return;
+            if(levoFamily && !miniMaxFamily && !heartMuLaFamily)return;
             clearSessionTracks();
             saveSettings();if(levoPage!=null)levoPage.save();
-            getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_levo2",true).putBoolean("family_minimax",false).apply();
+            getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_levo2",true).putBoolean("family_minimax",false).putBoolean("family_heartmula",false).apply();
             recreate();
         });
-        TextView miniMaxButton=button("MiniMax Music 3",miniMaxFamily,v->{
+        TextView miniMaxButton=button("MiniMax Music 3",miniMaxFamily && !heartMuLaFamily,v->{
             if(busy||GenerationService.active)return;
             saveSettings();
             getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_minimax",true)
-                .putBoolean("family_levo2",false).putBoolean("family_yue2",false).apply();
+                .putBoolean("family_levo2",false).putBoolean("family_yue2",false).putBoolean("family_heartmula",false).apply();
             recreate();
         });
         miniMaxButton.setContentDescription("MiniMax Music 3");
-        TextView[] familyChoices={aceButton,yueButton,levoButton,miniMaxButton};
+        TextView heartMuLaButton=button("HeartMuLa",heartMuLaFamily,v->{
+            if(busy||GenerationService.active||heartMuLaFamily)return;
+            saveSettings();
+            getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_heartmula",true)
+                .putBoolean("family_minimax",false).putBoolean("family_levo2",false).putBoolean("family_yue2",false).apply();
+            recreate();
+        });
+        TextView[] familyChoices={aceButton,yueButton,levoButton,miniMaxButton,heartMuLaButton};
+        LinearLayout familyRow=null;
         for(int i=0;i<familyChoices.length;i++){
+            if(i%3==0){
+                familyRow=new LinearLayout(this);
+                LinearLayout.LayoutParams rowParams=new LinearLayout.LayoutParams(-1,-2);
+                if(i>0)rowParams.topMargin=dp(6);
+                familyButtons.addView(familyRow,rowParams);
+            }
             TextView choice=familyChoices[i];
             choice.setSingleLine(true);
-            choice.setPadding(dp(16),0,dp(16),0);
+            choice.setPadding(dp(4),0,dp(4),0);
             choice.setTextSize(14);
-            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-2,dp(50));
-            if(i>0)params.leftMargin=dp(6);
-            familyButtons.addView(choice,params);
+            choice.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(0,dp(50),1);
+            if(i%3>0)params.leftMargin=dp(6);
+            familyRow.addView(choice,params);
         }
-        HorizontalScrollView familyScroll=new HorizontalScrollView(this);
-        familyScroll.setHorizontalScrollBarEnabled(false);
-        familyScroll.addView(familyButtons);
-        familySelector.addView(familyScroll); content.addView(familySelector); gap(content,12);
+        familySelector.addView(familyButtons); content.addView(familySelector); gap(content,12);
         levoPage=new LevoPage(this);
         content.addView(levoPage.modelsView);content.addView(levoPage.generationView);
         miniMaxPage=new MiniMaxPage(this);
         content.addView(miniMaxPage.modelsView);content.addView(miniMaxPage.generationView);
+        heartMuLaPage=new HeartMuLaPage(this);
+        content.addView(heartMuLaPage.modelsView);content.addView(heartMuLaPage.generationView);
 
         LinearLayout ym = card(); yueModelsPage=ym;
         yueModelStatus=label("",13,muted,false);ym.addView(yueModelStatus);
@@ -1810,6 +1848,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         if(miniMaxPage!=null)miniMaxPage.save();
+        if(heartMuLaPage!=null)heartMuLaPage.save();
         if(levoPage!=null)levoPage.save();
         saveYueSettings();
         if(libraryPage!=null)libraryPage.onHidden();
@@ -2498,7 +2537,8 @@ public class MainActivity extends Activity {
                 .setNegativeButton(UiText.pick(this,"Отмена","Cancel"),null)
                 .setPositiveButton(UiText.pick(this,"Скачать","Download"),(dialog,which)->{
                     if(startModelDownload(item,family,info)){
-                        if(family.equals("MiniMax"))miniMaxPage.selectModel(kind,item);
+                        if(family.equals("HeartMuLa"))heartMuLaPage.selectModel(item);
+                        else if(family.equals("MiniMax"))miniMaxPage.selectModel(kind,item);
                         else if(family.equals("LeVo"))levoPage.selectModel(kind,item.name);
                         else if(family.equals("YuE2"))saveYueModelChoice(kind,item);else saveModelChoice(kind,item);
                         info.setText(UiText.pick(this,"Подготовка загрузки…","Preparing download…"));
@@ -2940,6 +2980,11 @@ public class MainActivity extends Activity {
                 miniMaxPage.importModel(data.getData(),getSharedPreferences("minimax_settings",0).getInt("pending_import",0));
             return;
         }
+        if(request==48){
+            if(result==RESULT_OK && data!=null && data.getData()!=null && heartMuLaPage!=null)
+                heartMuLaPage.importModel(data.getData());
+            return;
+        }
         if(yueAudioTools!=null && yueAudioTools.onResult(request,result,data))return;
         if(request==31 && levoPage!=null){levoPage.onActivityResult(request,result,data);return;}
         if(request==PICK_ACE_AUDIO || request==PICK_ACE_REFERENCE){
@@ -3054,5 +3099,5 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> { busy = false; updateModels(); updateYueModels(); Toast.makeText(this, "Импортировано: " + success + ", ошибок: " + errors, Toast.LENGTH_LONG).show(); });
         });
     }
-    @Override protected void onDestroy() { if(levoPage!=null)levoPage.close();progressHandler.removeCallbacks(serviceProgress);unregisterReceiver(downloadReceiver);downloadInfo=null;if(libraryPage!=null)libraryPage.close(); super.onDestroy(); yueProgressHandler.removeCallbacks(yueProgress); stopNativeProgress(); progressHandler.removeCallbacks(totalTick); if (player != null) player.release(); io.shutdown(); }
+    @Override protected void onDestroy() { if(heartMuLaPage!=null)heartMuLaPage.close();if(levoPage!=null)levoPage.close();progressHandler.removeCallbacks(serviceProgress);unregisterReceiver(downloadReceiver);downloadInfo=null;if(libraryPage!=null)libraryPage.close(); super.onDestroy(); yueProgressHandler.removeCallbacks(yueProgress); stopNativeProgress(); progressHandler.removeCallbacks(totalTick); if (player != null) player.release(); io.shutdown(); }
 }

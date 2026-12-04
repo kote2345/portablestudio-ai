@@ -45,6 +45,8 @@ htp_op_code htp_op_remap(const struct ggml_tensor * t) {
         case GGML_OP_SQRT:            return HTP_OP_SQRT;
         case GGML_OP_LOG:             return HTP_OP_UNARY_LOG;
         case GGML_OP_SIN:             return HTP_OP_UNARY_SIN;
+        case GGML_OP_COS:             return t->type == GGML_TYPE_F32 && t->src[0]->type == GGML_TYPE_F32
+                                                ? HTP_OP_UNARY_COS : HTP_OP_INVALID;
         case GGML_OP_COL2IM_1D:       return std::getenv("GGML_HEXAGON_EXPERIMENTAL_COL2IM") ? HTP_OP_COL2IM_1D : HTP_OP_INVALID;
         case GGML_OP_SOFT_MAX:        return HTP_OP_SOFTMAX;
         case GGML_OP_SSM_CONV:        return HTP_OP_SSM_CONV;
@@ -84,6 +86,8 @@ htp_op_code htp_op_remap(const struct ggml_tensor * t) {
                 case GGML_UNARY_OP_RELU:       return HTP_OP_UNARY_RELU;
                 case GGML_UNARY_OP_STEP:       return HTP_OP_UNARY_STEP;
                 case GGML_UNARY_OP_CEIL:       return HTP_OP_UNARY_CEIL;
+                case GGML_UNARY_OP_ROUND:      return t->type == GGML_TYPE_F32 && t->src[0]->type == GGML_TYPE_F32
+                                                        ? HTP_OP_UNARY_ROUND : HTP_OP_INVALID;
                 case GGML_UNARY_OP_SGN:        return HTP_OP_UNARY_SGN;
                 default:                       break;
             }

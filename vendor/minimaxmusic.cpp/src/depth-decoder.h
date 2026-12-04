@@ -265,6 +265,40 @@ static DepthStep depth_model(struct ggml_context * ctx, DepthDecoder * m, struct
     return { hiddens, logits };
 }
 
+// Within a frame, causal prefixes are immutable. Keep their projected K/V in
+// the same fused graph, rather than rerunning every layer over that prefix.
+static DepthStep depth_model_incremental(ggml_context * ctx,DepthDecoder * m,ggml_tensor * input,
+    int position,int count,int B,ggml_tensor ** keys,ggml_tensor ** values) {
+    const int DIM=DepthDecoder::DIM,D=DepthDecoder::HEAD_DIM,Nh=DepthDecoder::N_HEADS;
+    auto x=ggml_mul_mat(ctx,m->projection,input);
+    auto pos=ggml_view_2d(ctx,m->pos_embedding,DIM,count,m->pos_embedding->nb[1],
+        (size_t)position*m->pos_embedding->nb[1]);
+    x=ggml_reshape_2d(ctx,ggml_add(ctx,x,pos),DIM,(int64_t)count*B);
+    ggml_tensor * mask=nullptr;
+    if(count>1)mask=ggml_tri(ctx,ggml_fill(ctx,ggml_new_tensor_2d(ctx,GGML_TYPE_F32,count,count),
+        -INFINITY),GGML_TRI_TYPE_UPPER);
+    for(int layer=0;layer<DepthDecoder::N_LAYERS;layer++){
+        auto l=&m->layers[layer];auto h=depth_rms_norm(ctx,x,l->attn_norm);
+        auto q=ggml_permute(ctx,ggml_reshape_4d(ctx,ggml_mul_mat(ctx,l->wq,h),D,Nh,count,B),0,2,1,3);
+        auto k=ggml_permute(ctx,ggml_reshape_4d(ctx,ggml_mul_mat(ctx,l->wk,h),D,Nh,count,B),0,2,1,3);
+        auto v=ggml_permute(ctx,ggml_reshape_4d(ctx,ggml_mul_mat(ctx,l->wv,h),D,Nh,count,B),0,2,1,3);
+        keys[layer]=position?ggml_concat(ctx,keys[layer],k,1):ggml_cont(ctx,k);
+        values[layer]=position?ggml_concat(ctx,values[layer],v,1):ggml_cont(ctx,v);
+        auto scores=ggml_soft_max_ext(ctx,ggml_mul_mat(ctx,keys[layer],q),mask,1.0f/sqrtf((float)D),0.0f);
+        auto attn=ggml_mul_mat(ctx,ggml_cont(ctx,ggml_transpose(ctx,values[layer])),scores);
+        attn=ggml_reshape_2d(ctx,ggml_cont(ctx,ggml_permute(ctx,attn,0,2,1,3)),Nh*D,(int64_t)count*B);
+        x=ggml_add(ctx,x,ggml_mul_mat(ctx,l->wo,attn));
+        h=depth_rms_norm(ctx,x,l->ffn_norm);
+        x=ggml_add(ctx,x,ggml_mul_mat(ctx,l->w_down,
+            ggml_swiglu_split(ctx,ggml_mul_mat(ctx,l->w_gate,h),ggml_mul_mat(ctx,l->w_up,h))));
+    }
+    auto hidden=depth_rms_norm(ctx,ggml_reshape_3d(ctx,x,DIM,count,B),m->out_norm);
+    auto last=ggml_view_3d(ctx,hidden,DIM,1,B,hidden->nb[1],hidden->nb[2],(size_t)(count-1)*hidden->nb[1]);
+    auto logits=ggml_mul_mat(ctx,m->audio_heads[position+count-2],
+        ggml_reshape_2d(ctx,ggml_cont(ctx,last),DIM,B));
+    return {hidden,logits};
+}
+
 // Build one cached single-stream graph for sequence length S.
 inline bool depth_build_slot(DepthDecoder * m, DepthDecoder::GraphSlot & slot, int S) {
     const int DIM      = DepthDecoder::DIM;
@@ -339,15 +373,21 @@ inline bool depth_build_fused(DepthDecoder * m, DepthDecoder::FusedSlot & slot, 
     struct ggml_tensor *              seq = slot.seq_init;
     std::vector<struct ggml_tensor *> hid_parts((size_t) N * NC);
     std::vector<struct ggml_tensor *> code_parts((size_t) N * NC);
+    const bool incremental=std::getenv("MM3_DEPTH_INCREMENTAL")!=nullptr;
+    ggml_tensor * cachedKeys[DepthDecoder::N_LAYERS]={};
+    ggml_tensor * cachedValues[DepthDecoder::N_LAYERS]={};
 
     for (int cb = 1; cb <= NC; cb++) {
         int       S   = cb + 1;
-        DepthStep out = depth_model(ctx, m, seq, S, 2 * N);
+        const int count=incremental && cb>1?1:S;
+        DepthStep out = incremental?
+            depth_model_incremental(ctx,m,seq,S-count,count,2*N,cachedKeys,cachedValues):
+            depth_model(ctx, m, seq, S, 2 * N);
 
         std::vector<struct ggml_tensor *> rows(N);
         for (int i = 0; i < N; i++) {
             hid_parts[(size_t) i * NC + cb - 1] = ggml_reshape_2d(
-                ctx, ggml_view_1d(ctx, out.hiddens, DIM, (size_t) (i * S + S - 1) * out.hiddens->nb[1]), DIM, 1);
+                ctx, ggml_view_1d(ctx, out.hiddens, DIM, (size_t) (i * count + count - 1) * out.hiddens->nb[1]), DIM, 1);
 
             struct ggml_tensor * cond   = ggml_view_1d(ctx, out.logits, V, (size_t) i * out.logits->nb[1]);
             struct ggml_tensor * uncond = ggml_view_1d(ctx, out.logits, V, (size_t) (N + i) * out.logits->nb[1]);
@@ -381,7 +421,7 @@ inline bool depth_build_fused(DepthDecoder * m, DepthDecoder::FusedSlot & slot, 
                 rows_cond = ggml_concat(ctx, rows_cond, rows[i], 2);
             }
             struct ggml_tensor * new_col = ggml_concat(ctx, rows_cond, rows_cond, 2);
-            seq                          = ggml_concat(ctx, seq, new_col, 1);
+            seq                          = incremental?new_col:ggml_concat(ctx, seq, new_col, 1);
         }
     }
 
