@@ -58,6 +58,9 @@ core::TensorValue bias(core::ModuleBuildContext & ctx, const core::TensorValue &
 ggml_tensor * batch_view(core::ModuleBuildContext & ctx, const core::TensorValue & input, int64_t batch) {
     auto * view = ggml_view_2d(ctx.ggml, input.tensor, input.tensor->ne[0], input.tensor->ne[1],
         input.tensor->nb[1], (size_t)batch * input.tensor->nb[2]);
+    const char * direct = std::getenv("HEARTMULA_HEXAGON_BATCH_VIEW");
+    if (ctx.backend_type == core::BackendType::Hexagon &&
+        (!direct || std::strcmp(direct, "0") != 0) && ggml_is_contiguous(view)) return view;
     return ggml_cont(ctx.ggml, view);
 }
 }
