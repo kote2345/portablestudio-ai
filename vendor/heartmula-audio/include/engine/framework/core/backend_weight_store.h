@@ -149,6 +149,24 @@ public:
         return value;
     }
 
+    // Source [bank, input, output] -> GGML [input, output, 1, bank].
+    // The fourth dimension keeps this exact F32 bank out of Hexagon's
+    // automatic F32->F16 tiled-weight repacking. Consumers use a 3D view.
+    TensorValue load_transposed_f32_bank(
+        const assets::TensorSource & source,
+        std::string_view tensor_name,
+        int64_t banks, int64_t input, int64_t output) {
+        auto value = make_backend_tensor(TensorShape::from_dims({banks, 1, output, input}), GGML_TYPE_F32);
+        PendingUpload upload;
+        upload.tensor = value.tensor;
+        upload.source = &source;
+        upload.name = std::string(tensor_name);
+        upload.expected_shape = {banks, input, output};
+        upload.kind = PendingUploadKind::TransposedF32Bank;
+        pending_.push_back(std::move(upload));
+        return value;
+    }
+
     // Concatenate along the leading source dimension; source must outlive upload().
     TensorValue load_tensor(
         const assets::TensorSource & source,
@@ -247,6 +265,25 @@ public:
                     upload.expected_shape);
             } else if (upload.kind == PendingUploadKind::F32) {
                 upload.source->set_backend_f32_tensor(upload.tensor, upload.name, upload.expected_shape);
+            } else if (upload.kind == PendingUploadKind::TransposedF32Bank) {
+                const auto data = upload.source->require_f32(upload.name, upload.expected_shape);
+                const int64_t banks = upload.expected_shape[0];
+                const int64_t input = upload.expected_shape[1];
+                const int64_t output = upload.expected_shape[2];
+                constexpr int64_t tile = 32;
+                std::vector<float> rows(static_cast<size_t>(tile * input));
+                for (int64_t bank = 0; bank < banks; ++bank) {
+                    for (int64_t first = 0; first < output; first += tile) {
+                        const int64_t count = std::min(tile, output - first);
+                        for (int64_t d = 0; d < input; ++d)
+                            for (int64_t row = 0; row < count; ++row)
+                                rows[static_cast<size_t>(row * input + d)] =
+                                    data[static_cast<size_t>((bank * input + d) * output + first + row)];
+                        ggml_backend_tensor_set(upload.tensor, rows.data(),
+                            static_cast<size_t>((bank * output + first) * input) * sizeof(float),
+                            static_cast<size_t>(count * input) * sizeof(float));
+                    }
+                }
             } else {
                 upload_bytes(upload.tensor, upload.bytes);
                 upload.bytes.clear();
@@ -274,6 +311,7 @@ private:
     enum class PendingUploadKind {
         Tensor,
         F32,
+        TransposedF32Bank,
         Bytes,
     };
 

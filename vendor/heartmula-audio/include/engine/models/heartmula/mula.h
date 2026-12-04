@@ -26,6 +26,7 @@ class HeartMuLaBackboneCachedStepGraph;
 class HeartMuLaDecoderPrefillGraph;
 class HeartMuLaDecoderCachedStepGraph;
 class HeartMuLaFrameEmbeddingGraph;
+class HeartMuLaAudioHeadGraph;
 
 struct HeartMuLaTransformerLayerWeights {
     assets::TensorDataF32 sa_norm;
@@ -52,6 +53,7 @@ struct HeartMuLaWeights {
     core::TensorValue projection;
     core::TensorValue codebook0_head;
     core::TensorValue audio_head;
+    bool audio_head_transposed = false;
     core::TensorValue muq_linear_weight;
     core::TensorValue muq_linear_bias;
     core::TensorValue backbone_rope_factors;
@@ -225,6 +227,8 @@ public:
         HeartMuLaDecoderCachedState & state,
         int64_t cache_capacity) const;
     HeartMuLaMergedEmbeddings merge_frame_embeddings(const HeartMuLaFrameEmbeddingInputs & inputs) const;
+    HeartMuLaDecoderLogits project_cached_audio_head(
+        const std::vector<float> & hidden, int64_t batch_size, int64_t codebook_index) const;
     void release_graph_workspaces() const;
     void clear_graph_cache() const;
 
@@ -240,6 +244,7 @@ private:
     mutable std::unique_ptr<HeartMuLaDecoderCachedStepGraph> decoder_cached_step_graph_;
     mutable std::unique_ptr<HeartMuLaFrameEmbeddingGraph> prompt_frame_embedding_graph_;
     mutable std::unique_ptr<HeartMuLaFrameEmbeddingGraph> step_frame_embedding_graph_;
+    mutable std::vector<std::unique_ptr<HeartMuLaAudioHeadGraph>> audio_head_graphs_;
     ggml_backend_t backend_ = nullptr;
     core::BackendType backend_type_ = core::BackendType::Cpu;
     int device_ = 0;

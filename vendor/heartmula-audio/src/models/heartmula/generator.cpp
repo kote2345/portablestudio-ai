@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -284,6 +287,16 @@ std::vector<int32_t> generate_frame_from_backbone(
     const TorchCudaSamplingPolicy & policy,
     TopKSamplerScratch & scratch) {
     const auto & config = mula.assets().mula_config;
+    const char * profile_option = std::getenv("HEARTMULA_AR_PROFILE");
+    const bool profile = profile_option != nullptr && std::string(profile_option) == "1";
+    auto stamp = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    double sample_ms = 0, embedding_ms = 0, prefill_ms = 0, steps_ms = 0;
+    auto mark = [&](double & total) {
+        if (!profile) return;
+        const auto now = std::chrono::steady_clock::now();
+        total += std::chrono::duration<double, std::milli>(now - stamp).count();
+        stamp = now;
+    };
     auto c0_sample = sample_with_cfg(
         backbone_result.logits.values,
         batch,
@@ -295,11 +308,13 @@ std::vector<int32_t> generate_frame_from_backbone(
         sample_call_index,
         policy,
         scratch);
+    mark(sample_ms);
     std::vector<int32_t> frame(static_cast<size_t>(batch * config.audio_num_codebooks), 0);
     for (int64_t b = 0; b < batch; ++b) {
         frame[static_cast<size_t>(b * config.audio_num_codebooks)] = c0_sample[static_cast<size_t>(b)];
     }
     auto c0_embedding = mula.merge_frame_embeddings(audio_frame_embedding_inputs(c0_sample, batch, 0, config));
+    mark(embedding_ms);
     const auto decoder_input = decoder_prefill_input(backbone_result.last_hidden, c0_embedding);
     HeartMuLaDecoderCachedState decoder_state;
     auto decoder = mula.decoder_prefill_embeddings(
@@ -308,6 +323,7 @@ std::vector<int32_t> generate_frame_from_backbone(
         2,
         0);
     mula.reset_decoder_cached_state(decoder_state, std::move(decoder.state));
+    mark(prefill_ms);
     for (int64_t codebook = 1; codebook < config.audio_num_codebooks; ++codebook) {
         const auto sample = sample_with_cfg(
             decoder.result.logits.values,
@@ -320,6 +336,7 @@ std::vector<int32_t> generate_frame_from_backbone(
             sample_call_index,
             policy,
             scratch);
+        mark(sample_ms);
         for (int64_t b = 0; b < batch; ++b) {
             frame[static_cast<size_t>(b * config.audio_num_codebooks + codebook)] = sample[static_cast<size_t>(b)];
         }
@@ -327,13 +344,18 @@ std::vector<int32_t> generate_frame_from_backbone(
             break;
         }
         auto ci_embedding = mula.merge_frame_embeddings(audio_frame_embedding_inputs(sample, batch, codebook, config));
+        mark(embedding_ms);
         decoder.result = mula.decoder_cached_step(
             ci_embedding.values,
             batch,
             codebook,
             decoder_state,
             config.audio_num_codebooks);
+        mark(steps_ms);
     }
+    if (profile) fprintf(stderr,
+        "[HeartMuLa AR profile] batch=%lld sample_ms=%.3f embedding_ms=%.3f decoder_prefill_ms=%.3f decoder_steps_ms=%.3f\n",
+        (long long)batch, sample_ms, embedding_ms, prefill_ms, steps_ms);
     return frame;
 }
 
@@ -405,13 +427,22 @@ HeartMuLaGeneratedFrames generate_heartmula_frames(
     append_first_branch_frame(out, current_frame, config);
     report(out.frames);
 
+    const char * profile_option = std::getenv("HEARTMULA_AR_PROFILE");
+    const bool profile = profile_option != nullptr && std::string(profile_option) == "1";
     for (int64_t frame_index = 0; frame_index < max_audio_frames; ++frame_index) {
+        const auto embedding_start = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         auto next_embeddings = mula.merge_frame_embeddings(next_frame_embedding_inputs(current_frame, encoding.batch_size, config));
+        const auto backbone_start = profile ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         auto next_backbone = mula.backbone_cached_step(
             next_embeddings.values,
             encoding.batch_size,
             backbone_state,
             encoding.prompt_len + max_audio_frames + 1);
+        if (profile) fprintf(stderr,
+            "[HeartMuLa AR profile] frame=%lld next_embedding_ms=%.3f backbone_ms=%.3f\n",
+            (long long)frame_index,
+            std::chrono::duration<double, std::milli>(backbone_start - embedding_start).count(),
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - backbone_start).count());
         current_frame = generate_frame_from_backbone(
             next_backbone,
             mula,

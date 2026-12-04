@@ -443,6 +443,61 @@ std::vector<float> llama3_scaled_rope_factors(const HeartMuLaTransformerConfig &
 
 }  // namespace
 
+class HeartMuLaAudioHeadGraph {
+public:
+    HeartMuLaAudioHeadGraph(const HeartMuLaWeightsRuntime & runtime, int64_t batch, int64_t head)
+        : runtime_(&runtime), batch_(batch) {
+        const auto & config = runtime.assets().mula_config;
+        ctx_.reset(ggml_init({1ull << 20, nullptr, true}));
+        if (!ctx_) throw std::runtime_error("failed to initialize HeartMuLa cached audio head");
+        input_ = ggml_new_tensor_2d(ctx_.get(), GGML_TYPE_F32, config.decoder.embed_dim, batch);
+        auto * bank = runtime.weights().audio_head.tensor;
+        auto * weight = ggml_view_2d(ctx_.get(), bank, config.decoder.embed_dim,
+            config.audio_vocab_size, config.decoder.embed_dim * sizeof(float),
+            static_cast<size_t>(head * config.audio_vocab_size * config.decoder.embed_dim) * sizeof(float));
+        // A view of the untiled 4D bank: no per-step gather/transpose, no
+        // implicit F32->F16 runtime repack and no quantization of these heads.
+        output_ = ggml_mul_mat(ctx_.get(), weight, input_);
+        ggml_set_input(input_);
+        ggml_set_output(output_);
+        graph_ = ggml_new_graph(ctx_.get());
+        ggml_build_forward_expand(graph_, output_);
+        alloc_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(runtime.backend()));
+        if (!alloc_ || !ggml_gallocr_alloc_graph(alloc_, graph_)) {
+            ggml_gallocr_free(alloc_);
+            alloc_ = nullptr;
+            throw std::runtime_error("failed to allocate HeartMuLa cached audio head");
+        }
+    }
+
+    ~HeartMuLaAudioHeadGraph() {
+        core::release_backend_graph_resources(runtime_->backend(), graph_, true);
+        ggml_gallocr_free(alloc_);
+    }
+
+    bool matches(int64_t batch) const { return batch_ == batch; }
+
+    HeartMuLaDecoderLogits run(const std::vector<float> & hidden) {
+        ggml_backend_tensor_set(input_, hidden.data(), 0, hidden.size() * sizeof(float));
+        if (core::compute_backend_graph(runtime_->backend(), graph_) != GGML_STATUS_SUCCESS)
+            throw std::runtime_error("HeartMuLa cached audio head compute failed");
+        HeartMuLaDecoderLogits out;
+        out.vocab_size = runtime_->assets().mula_config.audio_vocab_size;
+        out.values.resize(static_cast<size_t>(batch_ * out.vocab_size));
+        ggml_backend_tensor_get(output_, out.values.data(), 0, out.values.size() * sizeof(float));
+        return out;
+    }
+
+private:
+    const HeartMuLaWeightsRuntime * runtime_;
+    int64_t batch_;
+    std::unique_ptr<ggml_context, GgmlContextDeleter> ctx_;
+    ggml_tensor * input_ = nullptr;
+    ggml_tensor * output_ = nullptr;
+    ggml_cgraph * graph_ = nullptr;
+    ggml_gallocr_t alloc_ = nullptr;
+};
+
 HeartMuLaTransformerLayerOutputs build_heartmula_transformer_layer(
     core::ModuleBuildContext & ctx,
     const core::TensorValue & input,
@@ -984,10 +1039,12 @@ public:
         x = modules::RMSNormModule({config.embed_dim, config.norm_eps, true, false})
                 .build(ctx, x, binding::norm_data(constants, weights.decoder.norm));
         hidden_output_ = ggml_cpy(ctx_.get(), x.tensor, ggml_dup_tensor(ctx_.get(), x.tensor));
-        auto logits = codebook_audio_logits(ctx, x, weights.audio_head, codebook_index, runtime_->assets().mula_config);
-        logits_output_ = ggml_cpy(ctx_.get(), logits.tensor, ggml_dup_tensor(ctx_.get(), logits.tensor));
         readback_outputs_.push_back(hidden_output_);
-        readback_outputs_.push_back(logits_output_);
+        if (!weights.audio_head_transposed) {
+            auto logits = codebook_audio_logits(ctx, x, weights.audio_head, codebook_index, runtime_->assets().mula_config);
+            logits_output_ = ggml_cpy(ctx_.get(), logits.tensor, ggml_dup_tensor(ctx_.get(), logits.tensor));
+            readback_outputs_.push_back(logits_output_);
+        }
         for (auto * output : readback_outputs_) {
             ggml_set_output(output);
         }
@@ -1043,8 +1100,10 @@ public:
             throw std::runtime_error("HeartMuLa decoder prefill codebook index is out of range");
         }
         ggml_backend_tensor_set(input_, embeddings.data(), 0, embeddings.size() * sizeof(float));
-        const int32_t codebook = static_cast<int32_t>(codebook_index);
-        ggml_backend_tensor_set(codebook_index_, &codebook, 0, sizeof(int32_t));
+        if (logits_output_ != nullptr) {
+            const int32_t codebook = static_cast<int32_t>(codebook_index);
+            ggml_backend_tensor_set(codebook_index_, &codebook, 0, sizeof(int32_t));
+        }
         core::set_backend_threads(runtime_->backend(), runtime_->threads());
         const ggml_status status = engine::core::compute_backend_graph(runtime_->backend(), graph_);
         ggml_backend_synchronize(runtime_->backend());
@@ -1053,12 +1112,12 @@ public:
         }
         HeartMuLaDecoderPrefillOutput out;
         out.result.logits.vocab_size = full_config.audio_vocab_size;
-        out.result.logits.values.resize(static_cast<size_t>(batch_size_ * full_config.audio_vocab_size));
-        ggml_backend_tensor_get(
-            logits_output_,
-            out.result.logits.values.data(),
-            0,
-            out.result.logits.values.size() * sizeof(float));
+        if (logits_output_ != nullptr) {
+            out.result.logits.values.resize(static_cast<size_t>(batch_size_ * full_config.audio_vocab_size));
+            ggml_backend_tensor_get(
+                logits_output_, out.result.logits.values.data(), 0,
+                out.result.logits.values.size() * sizeof(float));
+        }
         out.result.last_hidden.dims = config.embed_dim;
         out.result.last_hidden.values.resize(static_cast<size_t>(batch_size_ * config.embed_dim));
         ggml_backend_tensor_get(
@@ -1066,6 +1125,10 @@ public:
             out.result.last_hidden.values.data(),
             0,
             out.result.last_hidden.values.size() * sizeof(float));
+        if (logits_output_ == nullptr) {
+            out.result.logits = runtime_->project_cached_audio_head(
+                out.result.last_hidden.values, batch_size_, codebook_index);
+        }
         out.state.current_end = steps_;
         out.state.layers.resize(keys_.size());
         const size_t layer_values = static_cast<size_t>(steps_ * layer_step_elems_);
@@ -1217,13 +1280,15 @@ public:
         x = modules::RMSNormModule({config.embed_dim, config.norm_eps, true, false})
                 .build(ctx, x, binding::norm_data(constants, weights.decoder.norm));
         hidden_output_ = x.tensor;
-        auto logits = codebook_audio_logits(ctx, x, weights.audio_head, codebook_index, runtime_->assets().mula_config);
-        logits_output_ = logits.tensor;
+        if (!weights.audio_head_transposed) {
+            auto logits = codebook_audio_logits(ctx, x, weights.audio_head, codebook_index, runtime_->assets().mula_config);
+            logits_output_ = logits.tensor;
+        }
         ggml_set_output(hidden_output_);
         for (auto * input : {input_, positions_, cache_slot_, codebook_index_, attention_mask_}) ggml_set_input(input);
-        ggml_set_output(logits_output_);
+        if (logits_output_ != nullptr) ggml_set_output(logits_output_);
         graph_ = ggml_new_graph_custom(ctx_.get(), 32768, false);
-        ggml_build_forward_expand(graph_, logits_output_);
+        ggml_build_forward_expand(graph_, logits_output_ != nullptr ? logits_output_ : hidden_output_);
         constants.finish_graph();
         constants.ensure_uploaded();
         allocate_workspace();
@@ -1288,8 +1353,10 @@ public:
         ggml_backend_tensor_set(positions_, &position, 0, sizeof(int32_t));
         const int32_t cache_slot = static_cast<int32_t>(step_cache_.valid_steps());
         ggml_backend_tensor_set(cache_slot_, &cache_slot, 0, sizeof(int32_t));
-        const int32_t codebook = static_cast<int32_t>(codebook_index);
-        ggml_backend_tensor_set(codebook_index_, &codebook, 0, sizeof(int32_t));
+        if (logits_output_ != nullptr) {
+            const int32_t codebook = static_cast<int32_t>(codebook_index);
+            ggml_backend_tensor_set(codebook_index_, &codebook, 0, sizeof(int32_t));
+        }
         std::fill(
             attention_mask_buffer_.begin(),
             attention_mask_buffer_.end(),
@@ -1311,11 +1378,16 @@ public:
         }
         HeartMuLaDecoderResult out;
         out.logits.vocab_size = full_config.audio_vocab_size;
-        out.logits.values.resize(static_cast<size_t>(batch_size_ * full_config.audio_vocab_size));
-        ggml_backend_tensor_get(logits_output_, out.logits.values.data(), 0, out.logits.values.size() * sizeof(float));
+        if (logits_output_ != nullptr) {
+            out.logits.values.resize(static_cast<size_t>(batch_size_ * full_config.audio_vocab_size));
+            ggml_backend_tensor_get(logits_output_, out.logits.values.data(), 0, out.logits.values.size() * sizeof(float));
+        }
         out.last_hidden.dims = config.embed_dim;
         out.last_hidden.values.resize(static_cast<size_t>(batch_size_ * config.embed_dim));
         ggml_backend_tensor_get(hidden_output_, out.last_hidden.values.data(), 0, out.last_hidden.values.size() * sizeof(float));
+        if (logits_output_ == nullptr) {
+            out.logits = runtime_->project_cached_audio_head(out.last_hidden.values, batch_size_, codebook_index);
+        }
         step_cache_.advance_after_direct_append(1);
         return out;
     }
@@ -1712,11 +1784,23 @@ HeartMuLaWeights load_heartmula_weights(
         "codebook0_head.weight",
         weight_storage_type,
         {config.audio_vocab_size, backbone.embed_dim});
-    weights.audio_head = weights.store->load_tensor(
-        source,
-        "audio_head",
-        weight_storage_type,
-        {config.audio_num_codebooks - 1, decoder.embed_dim, config.audio_vocab_size});
+    const char * cached_head = std::getenv("HEARTMULA_HEXAGON_CACHED_HEAD");
+    const bool preserve_f32_head = backend_type == core::BackendType::Hexagon &&
+        (weight_storage_type == assets::TensorStorageType::Native ||
+         weight_storage_type == assets::TensorStorageType::F32) &&
+        assets::ggml_type_for_tensor_dtype(source.require_metadata("audio_head").dtype) == GGML_TYPE_F32;
+    weights.audio_head_transposed = preserve_f32_head &&
+        (cached_head == nullptr || std::string(cached_head) == "1");
+    if (weights.audio_head_transposed) {
+        weights.audio_head = weights.store->load_transposed_f32_bank(source, "audio_head",
+            config.audio_num_codebooks - 1, decoder.embed_dim, config.audio_vocab_size);
+    } else {
+        weights.audio_head = weights.store->load_tensor(
+            source,
+            "audio_head",
+            weight_storage_type,
+            {config.audio_num_codebooks - 1, decoder.embed_dim, config.audio_vocab_size});
+    }
     weights.muq_linear_weight = weights.store->load_tensor(
         source,
         "muq_linear.weight",
@@ -1811,6 +1895,7 @@ HeartMuLaWeightsRuntime::HeartMuLaWeightsRuntime(
 }
 
 HeartMuLaWeightsRuntime::~HeartMuLaWeightsRuntime() {
+    audio_head_graphs_.clear();
     step_frame_embedding_graph_.reset();
     prompt_frame_embedding_graph_.reset();
     decoder_cached_step_graph_.reset();
@@ -2095,7 +2180,24 @@ HeartMuLaMergedEmbeddings HeartMuLaWeightsRuntime::merge_frame_embeddings(
     return output;
 }
 
+HeartMuLaDecoderLogits HeartMuLaWeightsRuntime::project_cached_audio_head(
+    const std::vector<float> & hidden, int64_t batch_size, int64_t codebook_index) const {
+    const auto & config = assets_->mula_config;
+    if (!weights_->audio_head_transposed || batch_size <= 0 ||
+        static_cast<int64_t>(hidden.size()) != batch_size * config.decoder.embed_dim ||
+        codebook_index < 0 || codebook_index >= config.audio_num_codebooks - 1) {
+        throw std::runtime_error("invalid HeartMuLa cached audio head input");
+    }
+    audio_head_graphs_.resize(static_cast<size_t>(config.audio_num_codebooks - 1));
+    auto & graph = audio_head_graphs_[static_cast<size_t>(codebook_index)];
+    if (!graph || !graph->matches(batch_size)) {
+        graph = std::make_unique<HeartMuLaAudioHeadGraph>(*this, batch_size, codebook_index);
+    }
+    return graph->run(hidden);
+}
+
 void HeartMuLaWeightsRuntime::release_graph_workspaces() const {
+    audio_head_graphs_.clear();
     if (backbone_prefill_graph_ != nullptr) {
         backbone_prefill_graph_->release_workspace();
     }
@@ -2117,6 +2219,7 @@ void HeartMuLaWeightsRuntime::release_graph_workspaces() const {
 }
 
 void HeartMuLaWeightsRuntime::clear_graph_cache() const {
+    audio_head_graphs_.clear();
     backbone_prefill_graph_.reset();
     backbone_cached_step_graph_.reset();
     decoder_prefill_graph_.reset();
