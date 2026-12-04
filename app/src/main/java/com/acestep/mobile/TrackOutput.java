@@ -18,11 +18,12 @@ final class TrackOutput extends LinearLayout {
             host.addView(title);
         }
         TrackOutput row = new TrackOutput(context, player);
-        host.addView(row);
+        host.addView(row,new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT,LayoutParams.WRAP_CONTENT));
         return row;
     }
     TrackOutput(Context context, WavePlayer player) {
         super(context);
+        setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
         addView(player, new LayoutParams(0, -2, 1));
         save = new TextView(context);

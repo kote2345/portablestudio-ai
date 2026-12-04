@@ -93,12 +93,12 @@ final class HeartMuLaPage {
         bar.setMax(100);bar.setVisibility(android.view.View.GONE);generationView.addView(bar);
         time=host.label(t("Общее время: —","Total time: —"),13,StudioUi.PAGE_MUTED,false);generationView.addView(time);
         host.gap(generationView,8);
+        results=host.column();
+        generationView.addView(results,new LinearLayout.LayoutParams(-1,-2));
+        host.gap(generationView,8);
         generationView.addView(host.label(t("КОНСОЛЬ ДВИЖКА","ENGINE CONSOLE"),11,StudioUi.PAGE_MUTED,true));
         console=new EngineConsole(host,value->{});
         generationView.addView(console,new LinearLayout.LayoutParams(-1,StudioUi.dp(host,160)));
-        results=host.column();generationView.addView(results);
-        File last=new File(prefs().getString("output",""));
-        if(last.isFile())showOutput(last);
         refresh();handler.post(tick);
     }
     private String t(String ru,String en){return UiText.pick(host,ru,en);}
@@ -226,6 +226,8 @@ final class HeartMuLaPage {
         }catch(Exception e){host.showError("HeartMuLa",t("Проверьте текст песни и параметры генерации.","Check the lyrics and generation parameters."));return;}
         save();
         if(preview!=null){preview.close();preview=null;}
+        if(player!=null){player.release();player=null;}
+        results.removeAllViews();
         if(GenerationSettings.previewEnabled(host)){
             preview=new LivePreviewSession(host,results,1,request.optInt("duration",30));
             try{request.put("preview",preview.prefix.getAbsolutePath());}catch(Exception ignored){}
@@ -255,6 +257,6 @@ final class HeartMuLaPage {
                     else showOutput(output);}});
             }catch(Exception e){GenerationService.failure=e.toString();host.runOnUiThread(()->{if(!closed){if(activePreview!=null)activePreview.finish(false);status.setText(t("Ошибка генерации","Generation failed"));host.showError("HeartMuLa",e.toString());}});}
             finally{if(GenerationService.cancelled && activePreview!=null)host.runOnUiThread(()->activePreview.finish(false));}
-        });}catch(Exception e){GenerationService.heartmula=false;host.showError("HeartMuLa",e.toString());}
+        });}catch(Exception e){if(activePreview!=null)activePreview.finish(false);GenerationService.heartmula=false;host.showError("HeartMuLa",e.toString());}
     }
 }

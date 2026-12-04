@@ -111,6 +111,7 @@ public class MainActivity extends Activity {
     private static boolean yueDraftInitialized;
     private static volatile boolean awaitingLevoResult;
     String levoStarted(int seconds){
+        clearSessionTracks();
         awaitingLevoResult=true;
         if (levoLiveSession != null) levoLiveSession.close();
         levoLiveSession = GenerationSettings.previewEnabled(this) ?
@@ -126,7 +127,10 @@ public class MainActivity extends Activity {
     private void clearSessionTracks(){
         sessionTracks="[]";
         awaitingLevoResult=false;
-        if(levoLiveSession!=null)levoLiveSession.finish(true);
+        if(levoLiveSession!=null)levoLiveSession.close();
+        if(yueLiveSession!=null)yueLiveSession.close();
+        if(livePreview!=null)livePreview.close();
+        levoLiveSession=null;yueLiveSession=null;livePreview=null;
         updateLastPlayer();
     }
     void levoFinished(String path){
@@ -286,8 +290,8 @@ public class MainActivity extends Activity {
             heartMuLaPage.generationView.setVisibility(tab==1 && heartMuLaFamily?View.VISIBLE:View.GONE);
             if(heartMuLaFamily)heartMuLaPage.onShown();
         }
-        if (lastTrackView != null) lastTrackView.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
-        if (lastExportView != null) lastExportView.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        if (lastTrackView != null) lastTrackView.setVisibility(tab == 1 && !miniMaxFamily && !heartMuLaFamily ? View.VISIBLE : View.GONE);
+        if (lastExportView != null) lastExportView.setVisibility(tab == 1 && !miniMaxFamily && !heartMuLaFamily ? View.VISIBLE : View.GONE);
         for (int i = 0; i < tabs.length; i++) if (tabs[i] != null)
             StudioUi.tab(this,tabs[i],i==tab);
     }
@@ -468,7 +472,7 @@ public class MainActivity extends Activity {
         }catch(Exception e){showError("Ошибка загрузки",e.toString());return false;}
     }
     private void setFamily(boolean yue) {
-        if (busy) {
+        if (busy || GenerationService.active) {
             Toast.makeText(this, UiText.pick(this,"Дождитесь завершения текущей задачи","Wait for the current task to finish"),Toast.LENGTH_LONG).show();
             return;
         }
@@ -824,7 +828,7 @@ public class MainActivity extends Activity {
         final boolean saveLatents=yueSaveLatents.isChecked();
         final boolean noFlash=yueNoFlash.isChecked(),clampFp16=yueClamp.isChecked();
         final boolean keepLoaded=yueKeepLoaded.isChecked();
-        if (yueLiveSession != null) yueLiveSession.close();
+        clearSessionTracks();
         final LivePreviewSession preview;
         if (GenerationSettings.previewEnabled(this)) {
             for (WavePlayer player : batchPlayers) player.release();
@@ -1079,6 +1083,7 @@ public class MainActivity extends Activity {
         });
         TextView miniMaxButton=button("MiniMax Music 3",miniMaxFamily && !heartMuLaFamily,v->{
             if(busy||GenerationService.active)return;
+            clearSessionTracks();
             saveSettings();
             getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_minimax",true)
                 .putBoolean("family_levo2",false).putBoolean("family_yue2",false).putBoolean("family_heartmula",false).apply();
@@ -1087,6 +1092,7 @@ public class MainActivity extends Activity {
         miniMaxButton.setContentDescription("MiniMax Music 3");
         TextView heartMuLaButton=button("HeartMuLa",heartMuLaFamily,v->{
             if(busy||GenerationService.active||heartMuLaFamily)return;
+            clearSessionTracks();
             saveSettings();
             getSharedPreferences("ui",MODE_PRIVATE).edit().putBoolean("family_heartmula",true)
                 .putBoolean("family_minimax",false).putBoolean("family_levo2",false).putBoolean("family_yue2",false).apply();
@@ -2761,6 +2767,7 @@ public class MainActivity extends Activity {
             return;
         }
         Models.Item[] chosen = selected.clone();
+        clearSessionTracks();
         final File previewFile;
         final LivePreviewSession preview;
         if (GenerationSettings.previewEnabled(this)) {
@@ -3124,5 +3131,5 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> { busy = false; updateModels(); updateYueModels(); Toast.makeText(this, "Импортировано: " + success + ", ошибок: " + errors, Toast.LENGTH_LONG).show(); });
         });
     }
-    @Override protected void onDestroy() { if(heartMuLaPage!=null)heartMuLaPage.close();if(levoPage!=null)levoPage.close();progressHandler.removeCallbacks(serviceProgress);unregisterReceiver(downloadReceiver);downloadInfo=null;if(libraryPage!=null)libraryPage.close(); super.onDestroy(); yueProgressHandler.removeCallbacks(yueProgress); stopNativeProgress(); progressHandler.removeCallbacks(totalTick); if (player != null) player.release(); io.shutdown(); }
+    @Override protected void onDestroy() { if(miniMaxPage!=null)miniMaxPage.close();if(heartMuLaPage!=null)heartMuLaPage.close();if(levoPage!=null)levoPage.close();if(livePreview!=null)livePreview.close();if(yueLiveSession!=null)yueLiveSession.close();if(levoLiveSession!=null)levoLiveSession.close();for(WavePlayer p:batchPlayers)p.release();progressHandler.removeCallbacks(serviceProgress);unregisterReceiver(downloadReceiver);downloadInfo=null;if(libraryPage!=null)libraryPage.close(); super.onDestroy(); yueProgressHandler.removeCallbacks(yueProgress); stopNativeProgress(); progressHandler.removeCallbacks(totalTick); if (player != null) player.release(); io.shutdown(); }
 }

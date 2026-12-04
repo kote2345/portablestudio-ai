@@ -24,6 +24,8 @@ final class MiniMaxPage {
     private final Spinner threads;
     private volatile File logFile;
     private boolean closed,touching;
+    private LivePreviewSession preview;
+    private WavePlayer player;
     private final Runnable progress=new Runnable(){public void run(){
         if(closed)return;
         if(GenerationService.active && GenerationService.minimax){
@@ -114,10 +116,12 @@ final class MiniMaxPage {
         generationBar.setIndeterminate(true);generationBar.setVisibility(android.view.View.GONE);generationView.addView(generationBar);
         time=host.label(t("Общее время: —","Total time: —"),13,StudioUi.PAGE_MUTED,false);generationView.addView(time);
         host.gap(generationView,8);
+        results=host.column();
+        generationView.addView(results,new LinearLayout.LayoutParams(-1,-2));
+        host.gap(generationView,8);
         generationView.addView(host.label(t("КОНСОЛЬ ДВИЖКА","ENGINE CONSOLE"),11,StudioUi.PAGE_MUTED,true));
         consoleScroll=new EngineConsole(host,value->touching=value);console=consoleScroll.text;
         generationView.addView(consoleScroll,new LinearLayout.LayoutParams(-1,StudioUi.dp(host,160)));
-        results=host.column();generationView.addView(results);
         refresh();handler.post(progress);
     }
     private String t(String ru,String en){return UiText.pick(host,ru,en);}
@@ -157,7 +161,7 @@ final class MiniMaxPage {
         return EngineConsole.readTail(logFile);
     }
     void save(){for(java.util.Map.Entry<String,EditText> field:fields.entrySet())prefs().edit().putString(field.getKey(),field.getValue().getText().toString()).apply();}
-    void close(){closed=true;handler.removeCallbacks(progress);worker.shutdown();}
+    void close(){closed=true;handler.removeCallbacks(progress);worker.shutdown();if(preview!=null)preview.close();if(player!=null)player.release();}
     void onShown(){refresh();}
     void importModel(android.net.Uri uri,int kind){
         worker.execute(()->{
@@ -247,6 +251,12 @@ final class MiniMaxPage {
         for(int i=0;i<values.length;i++)settings.putString(saveKeys[i],values[i].getText().toString());settings.apply();
         final String device=backend.getSelectedItemPosition()==2?"HTP0":backend.getSelectedItemPosition()==1?"Vulkan0":"CPU",songTitle=title.getText().toString();
         final int cpuThreads=threads.getSelectedItemPosition()+1;
+        if(preview!=null)preview.close();
+        if(player!=null){player.release();player=null;}
+        results.removeAllViews();
+        preview=GenerationSettings.previewEnabled(host)?
+            new LivePreviewSession(host,results,1,request.optInt("duration",30)):null;
+        final LivePreviewSession activePreview=preview;
         GenerationService.minimax=true;
         status.setText(t("Генерация MiniMax…","Generating MiniMax…"));
         try{GenerationService.submit(host,false,()->{
@@ -259,18 +269,26 @@ final class MiniMaxPage {
                 try(FileOutputStream out=new FileOutputStream(input)){out.write(request.toString().getBytes(StandardCharsets.UTF_8));}
                 logFile=new File(logs,base+".log");
                 int result=MiniMaxEngine.run(new String[]{"--models",dir().getAbsolutePath(),"--request",input.getAbsolutePath(),
-                    "--device",device,"--out",output.getAbsolutePath()},logFile.getAbsolutePath(),
+                    "--device",device,"--out",output.getAbsolutePath(),
+                    "--android-preview",activePreview==null?"":activePreview.prefix.getAbsolutePath()},logFile.getAbsolutePath(),
                     cpuThreads);
                 if(GenerationService.cancelled)return;
                 if(result!=0||!output.isFile())throw new IOException(t("Ошибка движка MiniMax: ","MiniMax engine error: ")+result);
                 request.put("family","MiniMax Music 3").put("title",songTitle).put("backend",device);
                 try(FileOutputStream out=new FileOutputStream(output.getPath()+".meta.json")){out.write(request.toString().getBytes(StandardCharsets.UTF_8));}
                 host.runOnUiThread(()->{
-                    status.setText(t("Трек готов","Track ready"));results.removeAllViews();
-                    WavePlayer player=new WavePlayer(host);player.setFile(output);
-                    TrackOutput row=TrackOutput.addTo(results,player,0,1);row.setExport(()->host.exportNativeTrack(output));
+                    if(closed)return;
+                    status.setText(t("Трек готов","Track ready"));
+                    if(activePreview!=null){
+                        activePreview.finish(true);
+                        activePreview.bindResults(new org.json.JSONArray().put(output.getAbsolutePath()).toString(),host::exportNativeTrack);
+                    }else{
+                        results.removeAllViews();player=new WavePlayer(host);player.setFile(output);
+                        TrackOutput row=TrackOutput.addTo(results,player,0,1);row.setExport(()->host.exportNativeTrack(output));
+                    }
                 });
-            }catch(Exception e){GenerationService.failure=e.toString();host.runOnUiThread(()->{status.setText(t("Ошибка генерации","Generation failed"));host.showError("MiniMax",e.toString());});}
-        });}catch(Exception e){GenerationService.minimax=false;host.showError("MiniMax",e.toString());}
+            }catch(Exception e){GenerationService.failure=e.toString();host.runOnUiThread(()->{if(!closed){if(activePreview!=null)activePreview.finish(false);status.setText(t("Ошибка генерации","Generation failed"));host.showError("MiniMax",e.toString());}});}
+            finally{if(GenerationService.cancelled && activePreview!=null)host.runOnUiThread(()->activePreview.finish(false));}
+        });}catch(Exception e){if(activePreview!=null)activePreview.finish(false);GenerationService.minimax=false;host.showError("MiniMax",e.toString());}
     }
 }

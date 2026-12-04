@@ -862,6 +862,13 @@ PipelineStatus pipeline_generate(MM3Pipeline *                     p,
                 synth_timer.ms() / 1000.0);
 
         // Decode, crop, stitch each variation
+#ifdef MM3_ANDROID
+        extern void minimax_android_preview(const float *,int,int,bool,bool);
+        int preview_total = 0;
+        for(size_t k=0;k<chunk_lat.size();k++)
+            preview_total += (chunk_lat[k] - (k?CROP_LEFT:0) -
+                (k+1<chunk_lat.size()?CROP_RIGHT:0))*HOP;
+#endif
         Timer vae_timer;
         int   T_last = 0;
         for (int j = 0; j < M; j++) {
@@ -884,6 +891,10 @@ PipelineStatus pipeline_generate(MM3Pipeline *                     p,
                 int left  = (k == 0) ? 0 : CROP_LEFT * HOP;
                 int right = (k + 1 == latent_chunks[j].size()) ? 0 : CROP_RIGHT * HOP;
                 audio_out.insert(audio_out.end(), wav.begin() + (size_t) left * 2, wav.end() - (size_t) right * 2);
+#ifdef MM3_ANDROID
+                minimax_android_preview(audio_out.data(),(int)(audio_out.size()/2),
+                    preview_total,k==0,k+1==latent_chunks[j].size());
+#endif
             }
             if (p->dumper.enabled && song == 0 && j == 0) {
                 debug_dump_2d(&p->dumper, "vae_audio", audio_out.data(), (int) (audio_out.size() / 2), 2);
