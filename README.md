@@ -4,7 +4,8 @@
 </h1>
 
 Generate music locally on your Android device with **ACE-Step 1.5**, including
-the **XL** family, **YuE2**, and **LeVo 2**. No generation server or account is required.
+the **XL** family, **YuE2**, **LeVo 2**, **MiniMax Music 3**, and **HeartMuLa**.
+No generation server or account is required.
 
 ## Screenshots
 
@@ -31,6 +32,16 @@ the **XL** family, **YuE2**, and **LeVo 2**. No generation server or account is 
 - Choose full, melody or off planning modes; provide ABC notation.
 - Customize duration, seeds, sampling and generation settings.
 - Use LoRA adapters, including multiple adapters.
+- Generate an ABC score separately, edit it with a notation preview, and use
+  it for music generation.
+- Transcribe an audio recording into an ABC score or melody, and extract
+  semantic tokens for cover and continuation workflows.
+- Import WAV, MP3 or FLAC audio, ABC scores, semantic-token CSV files, and
+  JSON replay requests.
+- Encode audio to latents and decode saved latents to WAV or MP3.
+- Download or import optional MERT, SheetSage2 and tokenizer models.
+  Transcription and tokenization require MERT and a corresponding model
+  with matching quantization.
 
 ### LeVo 2
 
@@ -38,6 +49,21 @@ the **XL** family, **YuE2**, and **LeVo 2**. No generation server or account is 
 - Choose Medium or Large LeLM models and matching Flow and VAE components.
 - Customize duration, seed, sampling, CFG and Flow generation settings.
 - Use CPU or Qualcomm Hexagon NPU.
+
+### MiniMax Music 3
+
+- Generate music from a text description and lyrics.
+- Select GGUF components for the language model, depth decoder, DiT and VAE.
+- Customize duration, generation steps, seeds, LM and DiT CFG, and LM Top K.
+- Select the compute backend and CPU thread count.
+
+### HeartMuLa
+
+- Generate music from style tags and lyrics.
+- Download or import a compatible HeartMuLa GGUF package.
+- Customize duration, generation steps, seed, temperature, LM Top K, and
+  separate LM and HeartCodec CFG settings.
+- Select the compute backend and CPU thread count.
 
 ### More
 
@@ -96,6 +122,13 @@ especially before commercial use or redistribution.
 - **LeVo 2:** [SongGeneration license](https://github.com/levo-demo/LeVo/blob/main/LICENSE)
   permits academic, research and educational use; commercial and production
   use are prohibited.
+- **MiniMax Music 3:** See the
+  [official model repository](https://huggingface.co/MiniMaxAI/MiniMax-Music3)
+  for the model license and usage terms.
+- **HeartMuLa:** See the
+  [GGUF package model card](https://huggingface.co/themindstudio/HeartMuLa-GGUF)
+  and the licenses of the original HeartMuLa and HeartCodec weights used
+  in the selected package.
 
 PortableStudio AI is an independent project and is not affiliated with the
 teams behind these models.

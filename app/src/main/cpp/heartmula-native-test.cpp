@@ -2,6 +2,7 @@
 #include "engine/models/heartmula/generator.h"
 #include "engine/models/heartmula/cached_attention.h"
 #include "engine/framework/core/execution_context.h"
+#include "engine/framework/core/backend_weight_store.h"
 #include "engine/framework/modules/conv_modules.h"
 #include "ggml-alloc.h"
 #include "ggml-cpu.h"
@@ -270,6 +271,89 @@ std::vector<float> run_linear_reference(engine::codecs::HeartCodecRuntime & code
     ggml_gallocr_free(alloc); ggml_free(ctx);
     return output;
 }
+
+void run_audio_heads(engine::models::heartmula::HeartMuLaWeightsRuntime & model) {
+    namespace core = engine::core;
+    const auto & config = model.assets().mula_config;
+    check(model.weights().audio_head_transposed, "Enable HEARTMULA_HEXAGON_CACHED_HEAD=1 for the head test");
+    const int64_t D = config.decoder.embed_dim, V = config.audio_vocab_size;
+    const int64_t heads = config.audio_num_codebooks - 1;
+    constexpr int samples = 8;
+    std::vector<float> reference_rows(static_cast<size_t>(heads * samples * D));
+    {
+        const auto data = model.assets().mula_weights->require_f32("audio_head", {heads, D, V});
+        for (int64_t h = 0; h < heads; ++h) for (int s = 0; s < samples; ++s)
+        for (int64_t d = 0; d < D; ++d) {
+            const int64_t row = s * (V - 1) / (samples - 1);
+            reference_rows[static_cast<size_t>((h * samples + s) * D + d)] =
+                data[static_cast<size_t>((h * D + d) * V + row)];
+        }
+    }
+    core::BackendWeightStore original(model.backend(), model.backend_type(), "head-test-original", 1ull << 20);
+    auto weight = original.load_tensor(*model.assets().mula_weights, "audio_head",
+        engine::assets::TensorStorageType::Native, {heads, D, V});
+    original.upload();
+    double worst = 0;
+    for (int64_t batch : {1, 2, 4}) {
+        model.clear_graph_cache();
+        auto ctx = ggml_init({4ull << 20, nullptr, true});
+        auto input = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, D, batch);
+        auto index = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, 1);
+        auto selected = ggml_get_rows(ctx, ggml_reshape_2d(ctx, weight.tensor, D * V, heads), index);
+        auto matrix = ggml_cont(ctx, ggml_transpose(ctx, ggml_reshape_2d(ctx, selected, V, D)));
+        auto output = ggml_mul_mat(ctx, matrix, input);
+        ggml_set_input(input);
+        ggml_set_input(index);
+        ggml_set_output(output);
+        auto graph = ggml_new_graph(ctx);
+        ggml_build_forward_expand(graph, output);
+        auto alloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(model.backend()));
+        check(ggml_gallocr_alloc_graph(alloc, graph), "Head test allocation failed");
+        std::vector<float> hidden(static_cast<size_t>(batch * D)), baseline(static_cast<size_t>(batch * V));
+        for (size_t i = 0; i < hidden.size(); ++i) hidden[i] = std::sin((i % 65521) * .019f);
+        ggml_backend_tensor_set(input, hidden.data(), 0, hidden.size() * sizeof(float));
+        for (int32_t head = 0; head < heads; ++head) {
+            ggml_backend_tensor_set(index, &head, 0, sizeof(head));
+            const auto start = std::chrono::steady_clock::now();
+            check(core::compute_backend_graph(model.backend(), graph) == GGML_STATUS_SUCCESS, "Original head compute failed");
+            ggml_backend_tensor_get(output, baseline.data(), 0, baseline.size() * sizeof(float));
+            const double old_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            auto cold_cached = model.project_cached_audio_head(hidden, batch, head); // allocation excluded below
+            const auto cached_start = std::chrono::steady_clock::now();
+            auto cached = model.project_cached_audio_head(hidden, batch, head);
+            const double new_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cached_start).count();
+            check(cached.values.size() == baseline.size(), "Head output size mismatch");
+            for (float value : cached.values) check(std::isfinite(value), "Nonfinite cached head");
+            check(std::memcmp(cached.values.data(), baseline.data(), baseline.size() * sizeof(float)) == 0,
+                "Cached head differs from original for the same hidden input");
+            check(cold_cached.values == cached.values, "Cold/warm cached head mismatch");
+            if (head == 0) {
+                model.release_graph_workspaces();
+                const auto rebuilt = model.project_cached_audio_head(hidden, batch, head);
+                check(rebuilt.values == cached.values, "Cached head workspace rebuild mismatch");
+            }
+            double error = 0, norm = 0, max_error = 0;
+            for (int64_t b = 0; b < batch; ++b) for (int s = 0; s < samples; ++s) {
+                double reference = 0;
+                for (int64_t d = 0; d < D; ++d)
+                    reference += (double)hidden[static_cast<size_t>(b * D + d)] *
+                        reference_rows[static_cast<size_t>((head * samples + s) * D + d)];
+                const double diff = cached.values[static_cast<size_t>(b * V + s * (V - 1) / (samples - 1))] - reference;
+                error += diff * diff;
+                norm += reference * reference;
+                max_error = std::max(max_error, std::abs(diff));
+            }
+            const double relative_rms = std::sqrt(error / std::max(norm, 1e-30));
+            worst = std::max(worst, relative_rms);
+            fprintf(stderr, "[HeartMuLa head test] batch=%lld head=%d exact=1 reference_rrms=%g max_error=%g old_ms=%.3f cached_ms=%.3f\n",
+                (long long)batch, head, relative_rms, max_error, old_ms, new_ms);
+            check(relative_rms < 2e-6, "Cached head FP64 reference mismatch");
+        }
+        ggml_gallocr_free(alloc);
+        ggml_free(ctx);
+    }
+    fprintf(stderr, "[HeartMuLa head test] PASS all heads/batches exact; worst_reference_rrms=%g\n", worst);
+}
 void run_convolutions(const char * device) {
     namespace core = engine::core;
     namespace modules = engine::modules;
@@ -374,6 +458,10 @@ void generate(int argc, char ** argv) {
         hm::HeartMuLaWeightsRuntime model(assets, type, 0, 8,
             32ull << 20, 64ull << 20, 64ull << 20, 64ull << 20,
             32ull << 20, 32ull << 20, 32ull << 20);
+        if (std::getenv("HEARTMULA_BENCH_HEAD_ONLY")) {
+            run_audio_heads(model);
+            return;
+        }
         // Component probe: preseed KV rather than generating a long track.
         // Synthetic states are for latency only, never a quality oracle.
         if (const char * probe = std::getenv("HEARTMULA_BENCH_CONTEXT")) {
@@ -498,7 +586,17 @@ void generate(int argc, char ** argv) {
         check(file.good(), "Could not read scalar input");
         audio = codec.decode_scalar_latents(values, 2, (size_t)size / row_bytes);
     } else {
-        audio = codec.detokenize_codes(frames.codes, frames.frames, frames.codebooks, {}, 42,
+        engine::codecs::HeartCodecDecodeOptions options;
+        if (const char * steps = std::getenv("HEARTMULA_BENCH_CODEC_STEPS"))
+            options.num_inference_steps = std::stoll(steps);
+        check(options.num_inference_steps > 0, "Codec steps must be positive");
+        options.progress = [&](int64_t step, int64_t total) {
+            fprintf(stderr, "[HeartMuLa codec probe] flow=%lld/%lld elapsed=%.3fs\n",
+                (long long)step, (long long)total,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - codec_started).count());
+            return true;
+        };
+        audio = codec.detokenize_codes(frames.codes, frames.frames, frames.codebooks, options, 42,
             frames.codec_randn_philox_offset, frames.codec_randn_call_offset_blocks);
     }
     fprintf(stderr, "[HeartMuLa test] Codec total=%.3fs\n",

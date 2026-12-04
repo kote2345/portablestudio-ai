@@ -190,7 +190,11 @@ int main(int argc, char ** argv) {
     for (int b = 0; b < lm_batch_size; b++) {
         char path[512];
         snprintf(path, sizeof(path), "%s%d%s", base.c_str(), b, ext.c_str());
-        request_write(&out[b], path);
+        if (!request_write(&out[b], path)) {
+            ace_lm_free(ctx);
+            store_free(store);
+            return 1;
+        }
     }
 
     ace_lm_free(ctx);

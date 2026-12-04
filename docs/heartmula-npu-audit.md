@@ -106,9 +106,10 @@ compatibility nor NPU speedup for those quantizations is established here.
 ## Restricted default rollout (2026-12-04)
 
 **Enabled by default only for HeartMuLa Hexagon backbone cached single-token
-attention with cache capacity >= 512 and GQA repeat <= 4.** The short-cache
-backbone, depth decoder, prefill, CPU, Vulkan, codec, and other model families
-keep their previous paths. No precision, CFG, heads, sampling or context
+attention with cache capacity >= 512 and GQA repeat <= 4.** The attention of
+the short-cache backbone, depth decoder and prefill, plus CPU, Vulkan, codec
+and other model families, keeps its previous path. The separate head rollout
+below does not widen this GQA change. No precision, CFG, sampling or context
 retention change. No new DSP binary is required.
 
 `HEARTMULA_HEXAGON_GROUPED_ATTN=0` disables it for rollback/A/B.
@@ -169,3 +170,192 @@ coverage; profile KV growth transfers and masked-tail work. The observed
 roughly 4x improvement is **backbone component latency at long context**,
 not a measured 4x reduction of total AR or full-track time. No long audio
 render or perceptual listening test was performed for this rollout.
+
+## Cached F32 depth-decoder heads (2026-12-04)
+
+Enabled by default for HeartMuLa Hexagon **only when `audio_head` is F32
+and the requested storage is Native/F32**. `HEARTMULA_HEXAGON_CACHED_HEAD=0`
+restores the previous implementation; `=1` explicitly enables it subject to
+the same dtype guard. Configure before loading weights. CPU/Vulkan, codec,
+other families, sampling/CFG and all seven output heads remain unchanged.
+
+The package stores `audio_head` as `[7, 3072, 8197]`. The original graph
+selects a whole 100,724,736-byte head with GET_ROWS and transposes it before
+each projection. The same operation is repeated for seven heads per frame.
+DSP profile of one warm depth step:
+
+- GET_ROWS: about 3.6–3.9 ms.
+- 101 MB transpose: about 17.3–18.1 ms.
+- Actual F32 head MUL_MAT: about 1.4 ms.
+- Complete depth cached step: about 28.7–29.7 ms.
+
+New loading code transposes the bank once, in bounded row tiles, directly
+into its final allocation; **it replaces the original bank, not an extra
+persistent copy**. The source is decoded to F32 once during load. The
+temporary source vector is released after upload. The inference bank has
+the same F32 element count; per-step head gather/transpose workspaces vanish.
+Seven small, reusable projection graphs use static views of the prepared
+heads. Decoder hidden is already read by the existing API; the new head
+graph uploads that small hidden, not the head weights.
+
+Precision safeguard: physical bank `[3072,8197,1,7]` prevents automatic
+F32->F16 tiled repacking; each projection uses a 2D **view** of that untiled
+bank. Profiling confirms `f32 x f32`, `hvx-flat`, not a tiled F16 head.
+`MUL_MAT_ID` was investigated but rejected: the existing backend does not
+support its untiled F32 path. No shared backend/DSP changes were made.
+
+Validation on v81:
+
+- `HEARTMULA_BENCH_HEAD_ONLY=1`: all seven heads, batches 1/2/4, complete
+  logits matched the original gather/transpose/projection byte-for-byte
+  for identical hidden inputs. Cold/warm, batch changes, cache clearing,
+  and workspace release/rebuild were exercised.
+- Independent FP64 dots against eight original source rows per head
+  (including vocabulary endpoints): worst relative RMS **3.54e-7**.
+- Complete depth cached steps, including the new small graph:
+  **8.5–10.1 ms**, versus about 29 ms originally.
+- Three-second AR A/B/A (38 frames, codec skipped): original **13.864 s**,
+  cached heads **6.836 s**, original repeat **11.690 s**.
+- Final-default three-second AR against explicit rollback, with stage
+  profiling: **7.231 s versus 12.767 s**. Median steady frame:
+  **125.0 versus 274.5 ms**. Timings exclude asset/weight loading but include
+  prompt prefill and graph cold costs.
+
+Final warm median stage times per frame:
+
+| Stage | Original heads | Cached heads |
+| --- | ---: | ---: |
+| Backbone (short context) | 66.04 ms | 66.52 ms |
+| Decoder prefill | 28.17 ms | 7.77 ms |
+| Six decoder cached steps, total | 174.66 ms | 44.51 ms |
+| Codebook embeddings, total | 4.21 ms | 4.25 ms |
+| Sampling, total | 0.91 ms | 0.89 ms |
+
+The final default also preserved the existing long-context backbone probe's
+entire logits/hidden dump byte-for-byte at context 2251. CPU decoder smoke
+test with the cache-head override set passed (the override is ignored on CPU).
+Native tests and release APK build successfully. These are short/component
+tests; no multi-minute generation or listening test was performed. The
+previous full-generation nondeterminism still prevents claiming identical
+sampled codes across independent renders.
+
+New diagnostic switch: `HEARTMULA_AR_PROFILE=1` logs per-frame CPU sampling,
+embeddings, decoder prefill/steps and backbone timing; disabled otherwise.
+Logs and codes for this round: `build/reports/heartmula-head-cache/`.
+
+Additional rejected experiment: passing the original strided K directly to
+the grouped matmul removed a copy and retained exact outputs/reference
+agreement, but warmed backbone latency increased to about **195 ms** at
+context 2251. It was removed, not enabled. Current long-context profiling
+still attributes about 45 ms per backbone step to K/V layout copies
+(roughly 18.5 ms K and 26.9 ms V); avoiding those copies needs a kernel/layout
+solution, not merely deleting CONT. This and the remaining backbone/decoder
+matrix work are the next significant targets. Q2–Q6 support remains separate
+and unimplemented.
+
+## Further investigation: scalar decode bias broadcast
+
+The user's three-minute run log contains seven codec chunks and three flow
+steps per chunk. The log has no timestamps, so it does **not** establish a
+per-stage split of the reported 11:21. A separate fixed-code component probe
+with three flow steps took 59.8 s including codec load; flow reached scalar
+input at 10.0 s. A fixed-latent scalar-only profile took 53.7 s including
+load; approximately 38.9 s on DSP was spent in explicit REPEAT operations,
+mostly expanding convolution biases across very long time dimensions.
+
+The optimization uses the
+existing Hexagon scalar-per-channel ADD broadcast. The graph splits time
+into bounded 16384-sample views and concatenates with a balanced tree,
+because directly broadcasting an entire very wide row is not supported by
+the HTP VTCM planner. It changes neither convolution nor bias arithmetic.
+One fixed-latent scalar test completed in 15.6 s including load; Conv1d and
+ConvTranspose1d scalar reference tests passed for T=9 and T=65541.
+
+Enabled by default for Hexagon HeartCodec convolutions after same-input
+validation: A/B/A/B fixed-latent scalar renders produced byte-for-byte
+identical PCM across both implementations and repeats. Scalar tests,
+including loading: old 52.6 and 57.2 s; new 15.6 and 15.3 s. A separate
+final-default run also matched the baseline byte-for-byte (21.8 s including
+6.98 s load). With the same cached codes, three-step full codec test took
+31.2 s versus 59.8 s baseline, including load. The latter are separate runs,
+not controlled thermal A/B/A and flow outputs can be nondeterministic; they
+do not establish identical full-render audio or project the overall speedup.
+Rollback: `HEARTMULA_HEXAGON_CONV_BIAS_BROADCAST=0` before graph creation.
+No DSP binary change; CPU/Vulkan and other families are unaffected.
+Neither a full song nor a listening test was run. Local raw evidence remains
+in `/data/local/tmp/minimax-bench/codec-bias-*.log` and `.f32`.
+
+### Balanced convolution chunk assembly
+
+Long Hexagon Conv1d windows previously used a left-growing CONCAT chain,
+copying the accumulated prefix on every append. The default now uses a
+balanced tree, preserving chunk order and all convolution computations.
+Rollback: `HEARTMULA_HEXAGON_BALANCED_CONV=0` before graph construction.
+The same tree helper is reused for the already-balanced bias path.
+CPU/Vulkan and other families are untouched.
+
+Fixed-latent A/B/B comparison: original assembly 15.595 s total, scalar
+input at 2.137 s (13.458 s scalar); balanced 13.555/13.447 s total, scalar
+input at 2.074/1.681 s (11.481/11.766 s scalar). Full PCM matched the
+previous original scalar baseline byte-for-byte, and matched the current
+assembly rollback. Conv1d/ConvTranspose1d short/long reference probes passed.
+This is about 13–15% less scalar execution time on the tested block, not
+a measured full-track speedup.
+
+### Apply Conv1d bias before chunk assembly
+
+Hexagon Conv1d now adds each channel bias to bounded per-batch windows before
+assembling long convolution outputs, avoiding a separate whole-output
+split/bias/concat pass. Arithmetic, window overlap and chunk ordering remain
+unchanged. Transposed convolutions retain the previous bias implementation.
+Rollback: `HEARTMULA_HEXAGON_CHUNK_BIAS=0` before graph construction.
+
+On identical saved latents: previous path 12.970 s including 1.455 s load
+(11.515 s scalar); chunk-local bias 11.775/11.914 s including
+1.823/1.522 s load (9.952/10.392 s scalar). All complete PCM dumps compared
+byte-for-byte equal to the previous original baseline and the current
+control. Final refactored/default implementation passed the component
+Conv1d/ConvTranspose1d reference probes and full saved-latent PCM comparison.
+Release APK builds; no full-track timing or listening test, no installation.
+This adds about 10–14% scalar-stage improvement, not total-track improvement.
+
+### Avoid copying already-contiguous batch slices
+
+Current scalar profile: 9.806 s DSP total, CONT 4.520 s, CONCAT 1.510 s,
+PAD 1.063 s, IM2COL 0.906 s, MUL_MAT 0.898 s, REPEAT 0.064 s.
+Thus the previous REPEAT bottleneck is gone; layout movement now dominates.
+
+Hexagon convolution batch slices now stay views if `ggml_is_contiguous`
+confirms their layout, instead of making an unconditional CONT copy.
+Noncontiguous slices and CPU/Vulkan retain their previous behavior.
+Rollback: `HEARTMULA_HEXAGON_BATCH_VIEW=0` before graph construction.
+Component Conv1d/ConvTranspose1d probes passed, full fixed-latent PCM
+matched the previous baseline and the current rollback byte-for-byte.
+Same-executable fixed-latent comparison: rollback scalar 10.145 s,
+view 9.858/9.684 s (loading excluded), a modest 3–5% difference, not a
+demonstrated major total-track improvement. Larger phase interleaves still
+account for much of CONT time and need separate changes and validation.
+
+### Transpose columns before phase interleave
+
+Hexagon K=2*S transposed convolution now first materializes a full matrix
+transpose of GEMM columns, then extracts/interleaves its two phases. This
+replaces the especially expensive tiny-width gathers across a large stride.
+The phase addition, padding/cropping, weights and arithmetic remain the same;
+no F16 change or fused DSP kernel. It adds a full-size transposed intermediate,
+so peak memory should be checked separately under device memory pressure.
+Rollback: `HEARTMULA_HEXAGON_PHASE_TRANSPOSE=0`.
+
+Conv1d/ConvTranspose1d reference probes passed, and full fixed-latent scalar
+PCM matched both the older original baseline and the same-executable control
+byte-for-byte. Optimized scalar timings: 9.078-1.350 = 7.728 s and
+9.009-1.798 = 7.211 s; control 11.383-2.092 = 9.291 s.
+Approximately 17–22% less scalar execution in these short tests, not total
+track timing. CPU/Vulkan and other model families are unchanged. No full
+song render, perceptual test or memory-pressure validation performed.
+
+An independent experimental F32 AV kernel avoided the V transpose and passed
+48 isolated attention checks (max absolute error to FP64 9.7e-8), but on a
+full backbone test at 2251 it measured 123.6–126.6 ms versus
+125.7–144.6 ms for the original path, while outputs changed due to reduction
+order. It was removed; it is not a demonstrated speedup or quality match.

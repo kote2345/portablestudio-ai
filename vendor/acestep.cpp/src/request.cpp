@@ -475,20 +475,39 @@ static yyjson_mut_doc * request_build_doc(const AceRequest * r, bool sparse) {
 }
 
 bool request_write(const AceRequest * r, const char * path) {
+    yyjson_mut_doc * doc = request_build_doc(r, true);
+    size_t len = 0;
+    yyjson_write_err err = {};
+    const yyjson_write_flag flags = WRITE_FLAGS | YYJSON_WRITE_NEWLINE_AT_END;
+    char * json = yyjson_mut_write_opts(doc, flags, NULL, &len, &err);
+    if (!json && err.code == YYJSON_WRITE_ERROR_INVALID_STRING) {
+        // Byte-level LM tokens can leave incomplete UTF-8 in generated text.
+        // Keep valid Unicode intact semantically and replace only invalid bytes.
+        fprintf(stderr, "[Request] WARNING: replacing invalid UTF-8 in output JSON\n");
+        json = yyjson_mut_write_opts(doc, flags | YYJSON_WRITE_ALLOW_INVALID_UNICODE |
+            YYJSON_WRITE_ESCAPE_UNICODE, NULL, &len, &err);
+    }
+    yyjson_mut_doc_free(doc);
+    if (!json) {
+        fprintf(stderr, "[Request] ERROR: cannot serialize %s: %s\n", path,
+            err.msg ? err.msg : "unknown error");
+        return false;
+    }
+    // Serialize before opening: serialization failures must not truncate files.
     FILE * f = fopen(path, "w");
     if (!f) {
         fprintf(stderr, "[Request] ERROR: cannot write %s\n", path);
+        free(json);
         return false;
     }
-
-    yyjson_mut_doc * doc = request_build_doc(r, true);
-    size_t           len;
-    char *           json = yyjson_mut_write(doc, WRITE_FLAGS | YYJSON_WRITE_NEWLINE_AT_END, &len);
-    yyjson_mut_doc_free(doc);
-
-    fwrite(json, 1, len, f);
+    const size_t written = fwrite(json, 1, len, f);
     free(json);
-    fclose(f);
+    const int closed = fclose(f);
+    if (written != len || closed != 0) {
+        fprintf(stderr, "[Request] ERROR: incomplete write to %s (%zu/%zu bytes)\n",
+            path, written, len);
+        return false;
+    }
 
     fprintf(stderr, "[Request] Wrote %s\n", path);
     return true;
