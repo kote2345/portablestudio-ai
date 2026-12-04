@@ -180,9 +180,24 @@ core::TensorValue ConvTranspose1dModule::build(core::ModuleBuildContext & ctx,
         if (ctx.backend_type == core::BackendType::Hexagon && config_.kernel_size == 2 * config_.stride) {
             // HeartCodec's K=2*S transposed convolutions: interleave each half
             // of the kernel, shift the second half by S, then overlap-add.
-            // This needs no experimental COL2IM kernel or precision change.
+            // Transpose the full columns matrix first: the backend handles
+            // this layout more efficiently than gathering tiny stride-wide
+            // fragments from every input frame. Arithmetic stays unchanged.
             ggml_tensor * phases[2];
+            const char * transpose_first = std::getenv("HEARTMULA_HEXAGON_PHASE_TRANSPOSE");
+            ggml_tensor * transposed = !transpose_first || std::strcmp(transpose_first, "0") != 0
+                ? ggml_cont(ctx.ggml, ggml_transpose(ctx.ggml, columns)) : nullptr;
             for (int phase = 0; phase < 2; ++phase) {
+                if (transposed) {
+                    auto * view = ggml_view_3d(ctx.ggml, transposed, input.shape.dims[2],
+                        config_.stride, config_.out_channels, transposed->nb[1],
+                        config_.kernel_size * transposed->nb[1],
+                        phase * config_.stride * transposed->nb[1]);
+                    phases[phase] = ggml_reshape_2d(ctx.ggml,
+                        ggml_cont(ctx.ggml, ggml_permute(ctx.ggml, view, 1, 0, 2, 3)),
+                        config_.stride * input.shape.dims[2], config_.out_channels);
+                    continue;
+                }
                 auto * view = ggml_view_3d(ctx.ggml, columns, config_.stride,
                     config_.out_channels, input.shape.dims[2],
                     config_.kernel_size * sizeof(float), columns->nb[1],
