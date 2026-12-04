@@ -15,6 +15,16 @@ const core::ModulePortSpec outputs[] = {{"output", core::PortKind::Activation, f
 const core::ModuleSchema conv = {"Conv1d", "nn.conv", inputs, 1, outputs, 1, "1D convolution."};
 const core::ModuleSchema transpose = {"ConvTranspose1d", "nn.conv", inputs, 1, outputs, 1, "Transposed 1D convolution."};
 
+ggml_tensor * concat_time_balanced(core::ModuleBuildContext & ctx, std::vector<ggml_tensor *> chunks) {
+    while (chunks.size() > 1) {
+        std::vector<ggml_tensor *> next;
+        for (size_t i = 0; i < chunks.size(); i += 2)
+            next.push_back(i + 1 == chunks.size() ? chunks[i] : ggml_concat(ctx.ggml, chunks[i], chunks[i + 1], 0));
+        chunks = std::move(next);
+    }
+    return chunks.front();
+}
+
 core::TensorValue contiguous_f32(core::ModuleBuildContext & ctx, const core::TensorValue & value) {
     auto result = core::ensure_backend_addressable_layout(ctx, value);
     if (result.type != GGML_TYPE_F32)
@@ -39,13 +49,7 @@ core::TensorValue bias(core::ModuleBuildContext & ctx, const core::TensorValue &
                 static_cast<size_t>(start) * sizeof(float));
             chunks.push_back(ggml_add(ctx.ggml, ggml_cont(ctx.ggml, slice), reshaped));
         }
-        while (chunks.size() > 1) {
-            std::vector<ggml_tensor *> next;
-            for (size_t i = 0; i < chunks.size(); i += 2)
-                next.push_back(i + 1 == chunks.size() ? chunks[i] : ggml_concat(ctx.ggml, chunks[i], chunks[i + 1], 0));
-            chunks = std::move(next);
-        }
-        return core::wrap_tensor(chunks.front(), output.shape, GGML_TYPE_F32);
+        return core::wrap_tensor(concat_time_balanced(ctx, std::move(chunks)), output.shape, GGML_TYPE_F32);
     }
     auto * expanded = ggml_repeat(ctx.ggml, reshaped, output.tensor);
     return core::wrap_tensor(ggml_add(ctx.ggml, output.tensor, expanded), output.shape, GGML_TYPE_F32);
@@ -89,14 +93,19 @@ core::TensorValue Conv1dModule::build(core::ModuleBuildContext & ctx,
             // input windows produce disjoint output ranges, with unchanged
             // padding, dilation and convolution weights.
             source = ggml_pad_ext(ctx.ggml, source, config_.padding, config_.padding, 0, 0, 0, 0, 0, 0);
+            std::vector<ggml_tensor *> chunks;
+            const char * balanced = std::getenv("HEARTMULA_HEXAGON_BALANCED_CONV");
+            const bool use_balanced = !balanced || std::strcmp(balanced, "0") != 0;
             for (int64_t start = 0; start < frames; start += 32768) {
                 const int64_t count = std::min<int64_t>(32768, frames - start);
                 const int64_t width = (count - 1) * config_.stride + config_.dilation * (config_.kernel_size - 1) + 1;
                 auto * window = ggml_cont(ctx.ggml, ggml_view_2d(ctx.ggml, source,
                     width, config_.in_channels, source->nb[1], (size_t)(start * config_.stride) * sizeof(float)));
                 auto * chunk = ggml_conv_1d(ctx.ggml, w.tensor, window, config_.stride, 0, config_.dilation);
-                raw = raw ? ggml_concat(ctx.ggml, raw, chunk, 0) : chunk;
+                if (use_balanced) chunks.push_back(chunk);
+                else raw = raw ? ggml_concat(ctx.ggml, raw, chunk, 0) : chunk;
             }
+            if (use_balanced) raw = concat_time_balanced(ctx, std::move(chunks));
         } else {
             raw = ggml_conv_1d(ctx.ggml, w.tensor, source, config_.stride, config_.padding, config_.dilation);
         }
