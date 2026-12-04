@@ -70,7 +70,7 @@ final class HeartMuLaPage {
         field("duration",t("Длительность (сек)","Duration (seconds)"),"30",1,true,false);
         field("steps",t("Шаги генерации","Generation steps"),"10",1,true,false);
         field("seed","Seed","-1",1,true,true);
-        field("temperature",t("Температура","Temperature"),"1.0",1,true,true);
+        field("temperature","Temperature","1.0",1,true,true);
         field("cfg","LM CFG","1.5",1,true,true);
         field("codec_cfg","HeartCodec CFG","1.25",1,true,true);
         field("top_k","LM Top K","50",1,true,false);

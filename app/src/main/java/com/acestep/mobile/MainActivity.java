@@ -2140,7 +2140,7 @@ public class MainActivity extends Activity {
             try {
                 try(InputStream in=getContentResolver().openInputStream(uri);
                     FileOutputStream out=new FileOutputStream(part)) {
-                    if(in==null)throw new java.io.IOException("Cannot open selected model");
+                    if(in==null)throw new java.io.IOException(UiText.pick(this,"Не удалось открыть выбранную модель","Cannot open selected model"));
                     byte[] magic=new byte[4];
                     new java.io.DataInputStream(in).readFully(magic);
                     if(magic[0]!='G' || magic[1]!='G' || magic[2]!='U' || magic[3]!='F')
@@ -2149,7 +2149,7 @@ public class MainActivity extends Activity {
                     byte[] buffer=new byte[1024*1024];int n;
                     while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
                 }
-                if(target.exists()||!part.renameTo(target))throw new java.io.IOException("Cannot install model");
+                if(target.exists()||!part.renameTo(target))throw new java.io.IOException(UiText.pick(this,"Не удалось установить модель","Cannot install model"));
                 runOnUiThread(()->Toast.makeText(this,UiText.pick(this,"Модель импортирована","Model imported"),Toast.LENGTH_LONG).show());
             } catch(Exception e) {
                 if(part.isFile())part.delete();
@@ -2202,7 +2202,7 @@ public class MainActivity extends Activity {
                     try(FileOutputStream out=new FileOutputStream(input)){out.write(planRequest.toString().getBytes(StandardCharsets.UTF_8));}
                 } else try(InputStream in=getContentResolver().openInputStream(source);
                     FileOutputStream out=new FileOutputStream(input)) {
-                    if(in==null)throw new java.io.IOException("Cannot open input");
+                    if(in==null)throw new java.io.IOException(UiText.pick(this,"Не удалось открыть исходный файл","Cannot open input file"));
                     byte[] buffer=new byte[1024*1024];int n;
                     while((n=in.read(buffer))!=-1) {
                         if(GenerationService.cancelled)throw new java.util.concurrent.CancellationException();

@@ -109,7 +109,7 @@ final class LevoPage extends ContextWrapper {
         content.addView(host.lyricTags(lyrics,new String[]{"[intro-short]","[intro-medium]","[verse]",
             "[chorus]","[bridge]","[inst-short]","[inst-medium]","[outro-short]","[outro-medium]"},true));
         host.gap(content,12);
-        duration=host.numberInput("Duration (s)",p.getString("duration","10"),false);
+        duration=host.numberInput(t("Длительность (сек)","Duration (seconds)"),p.getString("duration","10"),false);
         host.generationField(content,"Длительность (сек)","Duration (seconds)",duration);
         steps=host.numberInput("Steps",p.getString("steps","3"),false);
         host.generationField(content,"Шаги генерации","Generation steps",steps);
@@ -305,12 +305,12 @@ final class LevoPage extends ContextWrapper {
             int seconds=Integer.parseInt(duration.getText().toString()),count=Integer.parseInt(steps.getText().toString());
             long value=Long.parseLong(seed.getText().toString());
             if(value==-1)value=new java.security.SecureRandom().nextLong()&Long.MAX_VALUE;
-            if(value<0)throw new Exception("Seed: -1 or greater");
+            if(value<0)throw new Exception(t("Seed: -1 или больше","Seed: -1 or greater"));
             float guidance=Float.parseFloat(cfg.getText().toString()),flowGuidance=Float.parseFloat(flowCfg.getText().toString()),
                 temp=Float.parseFloat(temperature.getText().toString());
             if(!Float.isFinite(guidance)||!Float.isFinite(flowGuidance)||!Float.isFinite(temp)||
                 guidance<0||guidance>100||flowGuidance<=0||flowGuidance>100||temp<0||temp>10)
-                throw new Exception("Invalid CFG scale or temperature");
+                throw new Exception(t("Некорректное значение CFG scale или Temperature","Invalid CFG scale or temperature"));
             if(seconds<1 || seconds>270 || count<1 || count>200 || caption.getText().toString().trim().isEmpty())
                 throw new Exception(t("Проверьте описание, длительность и шаги","Check description, duration and steps"));
             Intent job=new Intent(this,LevoService.class).setAction("generate").putExtra("duration",seconds)
@@ -322,7 +322,7 @@ final class LevoPage extends ContextWrapper {
             String[] keys={"lm","flow","vae"};
             for(int k=0;k<3;k++){
                 String name=selected(k);JSONObject item=LevoService.entry(catalog,name);
-                if(new File(LevoService.models(),name).length()!=item.getLong("size"))throw new Exception("Download or import "+name);
+                if(new File(LevoService.models(),name).length()!=item.getLong("size"))throw new Exception(t("Скачайте или импортируйте ","Download or import ")+name);
                 job.putExtra(keys[k],name);
             }
             save();job.putExtra("preview_prefix",host.levoStarted(seconds));startForegroundService(job);
@@ -378,21 +378,21 @@ final class LevoPage extends ContextWrapper {
                 try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
                     if(c!=null && c.moveToFirst())filename=c.getString(0);
                 }
-                if(filename==null || kind(filename)!=category)throw new IOException("Model filename does not match selected category");
+                if(filename==null || kind(filename)!=category)throw new IOException(t("Имя модели не соответствует выбранной категории","Model filename does not match selected category"));
                 final String name=filename;
                 JSONObject item=LevoService.entry(catalog,name);LevoService.models().mkdirs();
-                File dest=new File(LevoService.models(),name);if(dest.exists())throw new IOException("Model already exists");
+                File dest=new File(LevoService.models(),name);if(dest.exists())throw new IOException(t("Модель уже существует","Model already exists"));
                 part=File.createTempFile("levo-import-",".part",LevoService.models());long bytes=0;
                 java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
                 try(InputStream in=getContentResolver().openInputStream(uri);FileOutputStream out=new FileOutputStream(part)){
-                    if(in==null)throw new IOException("Cannot open model");
+                    if(in==null)throw new IOException(t("Не удалось открыть модель","Cannot open model"));
                     byte[] b=new byte[1048576];int n;
-                    while((n=in.read(b))!=-1){bytes+=n;if(bytes>item.getLong("size"))throw new IOException("Model too large");
+                    while((n=in.read(b))!=-1){bytes+=n;if(bytes>item.getLong("size"))throw new IOException(t("Размер модели превышает ожидаемый","Model exceeds expected size"));
                         out.write(b,0,n);digest.update(b,0,n);}out.getFD().sync();}
                 StringBuilder hex=new StringBuilder();for(byte b:digest.digest())hex.append(String.format("%02x",b&255));
                 if(bytes!=item.getLong("size") || !hex.toString().equals(item.getJSONObject("lfs").getString("oid")))
-                    throw new IOException("Model checksum mismatch");
-                if(!part.renameTo(dest))throw new IOException("Cannot install model");
+                    throw new IOException(t("Контрольная сумма модели не совпадает","Model checksum mismatch"));
+                if(!part.renameTo(dest))throw new IOException(t("Не удалось установить модель","Cannot install model"));
                 runOnUiThread(()->{selectModel(category,name);Toast.makeText(host,t("Модель импортирована","Model imported"),Toast.LENGTH_LONG).show();});
             }catch(Exception e){runOnUiThread(()->message(e.toString()));}
             finally{if(part!=null && part.exists())part.delete();importing=false;runOnUiThread(this::updateModels);}

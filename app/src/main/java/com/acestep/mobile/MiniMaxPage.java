@@ -50,7 +50,7 @@ final class MiniMaxPage {
     MiniMaxPage(MainActivity host) {
         this.host=host;
         names=new String[]{t("ЯЗЫКОВАЯ МОДЕЛЬ · LM","LANGUAGE MODEL · LM"),
-            t("ДЕКОДЕР КОДОВ","DEPTH DECODER"),t("ЭНКОДЕР УСЛОВИЯ","CONDITION ENCODER"),"DiT","VAE"};
+            t("ДЕКОДЕР КОДОВ","DEPTH DECODER"),t("ЭНКОДЕР УСЛОВИЙ","CONDITION ENCODER"),"DiT","VAE"};
         modelsView=host.card();
         modelsView.addView(host.button(t("Обновить каталог моделей","Refresh model catalog"),false,v->loadCatalog()));
         for(int i=0;i<5;i++){
