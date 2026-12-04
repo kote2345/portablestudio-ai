@@ -84,6 +84,26 @@ core::TensorValue Conv1dModule::build(core::ModuleBuildContext & ctx,
     if (frames <= 0) throw std::runtime_error("Conv1d has no output frames");
     const auto x = contiguous_f32(ctx, input);
     const auto w = contiguous_f32(ctx, weights.weight);
+    const char * chunk_bias = std::getenv("HEARTMULA_HEXAGON_CHUNK_BIAS");
+    const bool use_chunk_bias = ctx.backend_type == core::BackendType::Hexagon &&
+        config_.use_bias && (!chunk_bias || std::strcmp(chunk_bias, "0") != 0);
+    auto add_chunk_bias = [&](ggml_tensor * tensor) {
+        if (!use_chunk_bias) return tensor;
+        if (!weights.bias) throw std::runtime_error("Convolution bias is required");
+        core::validate_shape(*weights.bias, core::TensorShape::from_dims({config_.out_channels}), "bias");
+        return ggml_add(ctx.ggml, tensor,
+            ggml_reshape_2d(ctx.ggml, weights.bias->tensor, 1, config_.out_channels));
+    };
+    auto bias_chunks = [&](ggml_tensor * tensor, int64_t length) {
+        std::vector<ggml_tensor *> biased;
+        for (int64_t offset = 0; offset < length; offset += 16384) {
+            const int64_t count = std::min<int64_t>(16384, length - offset);
+            biased.push_back(add_chunk_bias(ggml_cont(ctx.ggml, ggml_view_2d(ctx.ggml,
+                tensor, count, config_.out_channels, tensor->nb[1],
+                static_cast<size_t>(offset) * sizeof(float)))));
+        }
+        return concat_time_balanced(ctx, std::move(biased));
+    };
     core::TensorValue result;
     for (int64_t b = 0; b < input.shape.dims[0]; ++b) {
         auto * source = batch_view(ctx, x, b);
@@ -102,18 +122,26 @@ core::TensorValue Conv1dModule::build(core::ModuleBuildContext & ctx,
                 auto * window = ggml_cont(ctx.ggml, ggml_view_2d(ctx.ggml, source,
                     width, config_.in_channels, source->nb[1], (size_t)(start * config_.stride) * sizeof(float)));
                 auto * chunk = ggml_conv_1d(ctx.ggml, w.tensor, window, config_.stride, 0, config_.dilation);
+                // Bound HTP scalar-broadcast rows without rebuilding the full
+                // convolution result merely to apply its channel bias.
+                if (use_chunk_bias) {
+                    chunk = bias_chunks(chunk, count);
+                }
                 if (use_balanced) chunks.push_back(chunk);
                 else raw = raw ? ggml_concat(ctx.ggml, raw, chunk, 0) : chunk;
             }
             if (use_balanced) raw = concat_time_balanced(ctx, std::move(chunks));
         } else {
             raw = ggml_conv_1d(ctx.ggml, w.tensor, source, config_.stride, config_.padding, config_.dilation);
+            if (use_chunk_bias) {
+                raw = bias_chunks(raw, frames);
+            }
         }
         auto part = core::wrap_tensor(ggml_reshape_3d(ctx.ggml, raw, frames, config_.out_channels, 1),
             core::TensorShape::from_dims({1, config_.out_channels, frames}), GGML_TYPE_F32);
         result = result.valid() ? ConcatModule({0}).build(ctx, result, part) : part;
     }
-    return config_.use_bias ? bias(ctx, result, config_.out_channels, weights.bias) : result;
+    return config_.use_bias && !use_chunk_bias ? bias(ctx, result, config_.out_channels, weights.bias) : result;
 }
 
 ConvTranspose1dModule::ConvTranspose1dModule(ConvTranspose1dConfig config) : config_(config) {
