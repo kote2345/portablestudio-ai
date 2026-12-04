@@ -1,8 +1,7 @@
-// Per-engine host backend: reuse the upstream implementation and DSP ABI,
+// Shared host backend: reuse the upstream implementation and DSP ABI,
 // but bound active completion polling to 30 ms before blocking.
-// Each engine links its own private instance.
-// Linking this translation unit directly keeps the original host entry point
-// in the static archive out of these engines. DSP libraries remain unchanged.
+// Replaces ggml-hexagon.cpp in the shared backend target.
+// DSP libraries remain unchanged.
 #include <chrono>
 #include <cstdlib>
 #include <dspqueue.h>

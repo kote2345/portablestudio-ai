@@ -74,7 +74,8 @@ if(ANDROID AND CMAKE_BUILD_TYPE STREQUAL "Debug")
     # Inference compiled at -O0 can be prohibitively slow on a phone.
     add_compile_options(-O2)
 endif()
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
 # GGML's runtime CPU weight repacking uses optimized kernels where supported.
 set(GGML_CPU_REPACK ON CACHE BOOL "" FORCE)
@@ -156,27 +157,18 @@ if(ACESTEP_HEXAGON)
     target_compile_definitions(acestep PRIVATE ACESTEP_HEXAGON)
     target_link_libraries(acestep PRIVATE ggml-hexagon)
     target_link_options(acestep PRIVATE -Wl,-Bsymbolic -Wl,--exclude-libs,ALL)
-    set_source_files_properties(hexagon-polling.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
     set_source_files_properties(levo-hexagon-polling.cpp PROPERTIES COMPILE_OPTIONS "-fvisibility=hidden")
-    foreach(engine acestep yueengine levoengine minimaxengine heartmulaengine heartmula-native-test)
-        if(TARGET ${engine})
-            # Each engine gets its own bounded-polling host backend. Neither
-            # the upstream backend sources nor the DSP libraries are modified.
-            if(engine STREQUAL "levoengine")
-                target_sources(${engine} PRIVATE levo-hexagon-polling.cpp)
-            else()
-                target_sources(${engine} PRIVATE hexagon-polling.cpp)
-            endif()
-            target_include_directories(${engine} PRIVATE
-                "${UPSTREAM}/ggml/src/ggml-hexagon"
-                "$<TARGET_PROPERTY:ggml-hexagon,INCLUDE_DIRECTORIES>")
-            target_link_libraries(${engine} PRIVATE htp_iface)
-        endif()
-    endforeach()
-    target_sources(minimax-component-bench PRIVATE hexagon-polling.cpp)
-    target_include_directories(minimax-component-bench PRIVATE "${UPSTREAM}/ggml/src/ggml-hexagon"
+    # Keep bounded polling in the single shared host backend, not in every
+    # engine. LeVo retains its incompatible, private GGML implementation.
+    get_target_property(HEXAGON_SOURCES ggml-hexagon SOURCES)
+    list(REMOVE_ITEM HEXAGON_SOURCES ggml-hexagon.cpp)
+    set_property(TARGET ggml-hexagon PROPERTY SOURCES "${HEXAGON_SOURCES}")
+    target_sources(ggml-hexagon PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/hexagon-polling.cpp")
+    target_include_directories(ggml-hexagon PRIVATE "${UPSTREAM}/ggml/src/ggml-hexagon")
+    target_sources(levoengine PRIVATE levo-hexagon-polling.cpp)
+    target_include_directories(levoengine PRIVATE "${UPSTREAM}/ggml/src/ggml-hexagon"
         "$<TARGET_PROPERTY:ggml-hexagon,INCLUDE_DIRECTORIES>")
-    target_link_libraries(minimax-component-bench PRIVATE htp_iface)
+    target_link_libraries(levoengine PRIVATE htp_iface)
 endif()
 
 if(ACESTEP_HEXAGON)
