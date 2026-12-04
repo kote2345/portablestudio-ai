@@ -1313,7 +1313,19 @@ public class MainActivity extends Activity {
         create.addView(label(UiText.pick(this,"Генерация ACE-Step","ACE-Step generation"),22,text,true)); gap(create,10);
         aceTask=new Spinner(this);
         String[] taskLabels={UiText.pick(this,"Текст → музыка","Text → music"),"Cover","Cover (no FSQ)","Repaint","Lego","Extract","Complete"};
-        ArrayAdapter<String> taskAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,taskLabels);
+        ArrayAdapter<String> taskAdapter=new ArrayAdapter<String>(this,android.R.layout.simple_spinner_item,taskLabels){
+            @Override public boolean areAllItemsEnabled(){return false;}
+            @Override public boolean isEnabled(int position){return aceTaskSupported(position);}
+            @Override public View getDropDownView(int position,View convertView,android.view.ViewGroup parent){
+                TextView row=(TextView)super.getDropDownView(position,convertView,parent);
+                boolean supported=isEnabled(position);
+                row.setEnabled(supported);
+                row.setAlpha(supported?1f:.4f);
+                row.setText(taskLabels[position]+(supported?"":UiText.pick(MainActivity.this,
+                    " — нужна Base DiT"," — requires Base DiT")));
+                return row;
+            }
+        };
         taskAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);aceTask.setAdapter(taskAdapter);
         generationField(create,"Режим генерации","Generation mode",aceTask);
         aceAudioPanel=column();aceCoverPanel=column();aceRegionPanel=column();aceTrackPanel=column();
@@ -1345,12 +1357,14 @@ public class MainActivity extends Activity {
         aceTask.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(android.widget.AdapterView<?> p){}
             public void onItemSelected(android.widget.AdapterView<?> p,View v,int position,long id){
+                if(!aceTaskSupported(position)){aceTask.setSelection(0);return;}
                 aceAudioPanel.setVisibility(position>0?View.VISIBLE:View.GONE);
                 aceCoverPanel.setVisibility(position==1 || position==2?View.VISIBLE:View.GONE);
                 aceRegionPanel.setVisibility(position==3 || position==4?View.VISIBLE:View.GONE);
                 aceTrackPanel.setVisibility(position>=4?View.VISIBLE:View.GONE);
             }
         });
+        updateAceTaskAvailability();
         create.addView(generationLabel("Название трека","Track title"));gap(create,8);
         aceTitle=input(UiText.pick(this,"Название песни","Song title"),1);aceTitle.setSingleLine(true);
         aceTitle.setText(getSharedPreferences("draft",MODE_PRIVATE).getString("title",""));create.addView(aceTitle);gap(create,GENERATION_SECTION_GAP_DP);
@@ -2361,6 +2375,7 @@ public class MainActivity extends Activity {
         catch (Exception e) { return seconds; }
     }
     private void updateModels() {
+        updateAceTaskAvailability();
         updateLastPlayer();
         updateLmAvailability();
         for (int i = 0; i < modelChoices.length; i++) if (modelChoices[i] != null) {
@@ -2370,6 +2385,17 @@ public class MainActivity extends Activity {
         }
         if(!busy){modelStatus.setText("");modelStatus.setVisibility(View.GONE);}
         if(ModelDownloadService.isActive())showDownloadProgress(ModelDownloadService.name(),ModelDownloadService.progress());
+    }
+    private boolean aceTaskSupported(int position) {
+        return position>=0 && position<ACE_TASKS.length &&
+            (position<4 || (selected!=null && selected[2]!=null &&
+                selected[2].name.toLowerCase(Locale.ROOT).contains("base")));
+    }
+    private void updateAceTaskAvailability() {
+        if(aceTask==null)return;
+        if(!aceTaskSupported(aceTask.getSelectedItemPosition()))aceTask.setSelection(0);
+        if(aceTask.getAdapter() instanceof ArrayAdapter)
+            ((ArrayAdapter<?>)aceTask.getAdapter()).notifyDataSetChanged();
     }
     private void updateLmAvailability() {
         if(useLm==null || selected==null || selected[0]==null)return;
@@ -2625,8 +2651,7 @@ public class MainActivity extends Activity {
         if((task.equals("lego") || task.equals("extract") || task.equals("complete")) && track.isEmpty()){
             aceTrack.setError(UiText.pick(this,"Укажите дорожку","Enter a stem"));return;
         }
-        if((task.equals("lego") || task.equals("extract") || task.equals("complete")) &&
-            !selected[2].name.toLowerCase(Locale.ROOT).contains("base")){
+        if(!aceTaskSupported(aceTask.getSelectedItemPosition())){
             showError("ACE-Step",UiText.pick(this,"Для этого режима нужна DiT-модель Base","This mode requires a Base DiT model"));return;
         }
         final double coverStrength,coverNoise,regionStart,regionEnd;
