@@ -1,7 +1,10 @@
 #include "engine/framework/modules/conv_modules.h"
 #include "engine/framework/modules/structural_modules.h"
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <stdexcept>
+#include <vector>
 
 // The codec requires ordinary 1D convolution and transposed 1D convolution.
 // No CUDA/Metal-specific dispatch or unrelated 2D/3D model layers are needed.
@@ -24,6 +27,26 @@ core::TensorValue bias(core::ModuleBuildContext & ctx, const core::TensorValue &
     if (!value) throw std::runtime_error("Convolution bias is required");
     core::validate_shape(*value, core::TensorShape::from_dims({channels}), "bias");
     auto * reshaped = ggml_reshape_3d(ctx.ggml, value->tensor, 1, channels, 1);
+    const char * direct = std::getenv("HEARTMULA_HEXAGON_CONV_BIAS_BROADCAST");
+    if (ctx.backend_type == core::BackendType::Hexagon && (!direct || std::strcmp(direct, "0") != 0)) {
+        // Limit row width for HTP's scalar-per-channel broadcast. Concatenate
+        // a balanced tree rather than repeatedly copying an ever-growing prefix.
+        std::vector<ggml_tensor *> chunks;
+        for (int64_t start = 0; start < output.tensor->ne[0]; start += 16384) {
+            const int64_t count = std::min<int64_t>(16384, output.tensor->ne[0] - start);
+            auto * slice = ggml_view_3d(ctx.ggml, output.tensor, count, output.tensor->ne[1],
+                output.tensor->ne[2], output.tensor->nb[1], output.tensor->nb[2],
+                static_cast<size_t>(start) * sizeof(float));
+            chunks.push_back(ggml_add(ctx.ggml, ggml_cont(ctx.ggml, slice), reshaped));
+        }
+        while (chunks.size() > 1) {
+            std::vector<ggml_tensor *> next;
+            for (size_t i = 0; i < chunks.size(); i += 2)
+                next.push_back(i + 1 == chunks.size() ? chunks[i] : ggml_concat(ctx.ggml, chunks[i], chunks[i + 1], 0));
+            chunks = std::move(next);
+        }
+        return core::wrap_tensor(chunks.front(), output.shape, GGML_TYPE_F32);
+    }
     auto * expanded = ggml_repeat(ctx.ggml, reshaped, output.tensor);
     return core::wrap_tensor(ggml_add(ctx.ggml, output.tensor, expanded), output.shape, GGML_TYPE_F32);
 }
