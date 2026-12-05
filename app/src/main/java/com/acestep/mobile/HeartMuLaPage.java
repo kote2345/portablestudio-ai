@@ -54,7 +54,7 @@ final class HeartMuLaPage {
         modelsView.addView(host.label(t("МУЗЫКАЛЬНАЯ МОДЕЛЬ · LM + КОДЕК","MUSIC MODEL · LM + CODEC"),12,StudioUi.BRAND,true));
         host.gap(modelsView,8);
         choice=host.modelChoice(v->choose());modelsView.addView(choice);host.gap(modelsView,6);
-        download=host.modelAction(t("↓ Скачать выбранную модель","↓ Download selected model"),v->download());
+        download=host.modelDownloadAction(t("↓ Скачать выбранную модель","↓ Download selected model"),()->selected.name,v->download());
         modelsView.addView(download);host.gap(modelsView,6);
         modelsView.addView(host.button(t("Импортировать GGUF","Import GGUF"),false,v->host.pickHeartMuLaModel()));
         generationView=host.card();

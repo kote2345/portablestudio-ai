@@ -63,7 +63,7 @@ final class MiniMaxPage {
             host.gap(modelsView,22);
             modelsView.addView(host.label(names[i],12,StudioUi.BRAND,true));host.gap(modelsView,8);
             choices[i]=host.modelChoice(v->choose(index));modelsView.addView(choices[i]);host.gap(modelsView,6);
-            downloads[i]=host.modelAction(t("↓ Скачать выбранную модель","↓ Download selected model"),v->download(index));
+            downloads[i]=host.modelDownloadAction(t("↓ Скачать выбранную модель","↓ Download selected model"),()->selected[index]==null?"":selected[index].name,v->download(index));
             modelsView.addView(downloads[i]);host.gap(modelsView,6);
             modelsView.addView(host.button(t("Импортировать GGUF","Import GGUF"),false,v->host.pickMiniMaxModel(index)));
         }

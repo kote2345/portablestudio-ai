@@ -87,7 +87,7 @@ final class LevoPage extends ContextWrapper {
                 public void onNothingSelected(AdapterView<?> parent){}
             });
             host.gap(content,6);
-            downloadButtons[k]=host.modelAction(t("↓ Скачать выбранную модель","↓ Download selected model"),v->download(index));
+            downloadButtons[k]=host.modelDownloadAction(t("↓ Скачать выбранную модель","↓ Download selected model"),()->selected(index),v->download(index));
             content.addView(downloadButtons[k]);
             button(t("Импортировать GGUF","Import GGUF"),v->{
                 if(active || importing){message(t("Дождитесь завершения задачи","Wait for the current job"));return;}

@@ -67,6 +67,37 @@ public class MainActivity extends Activity {
     private boolean busy;
     private TextView downloadInfo;
     private String downloadInfoName="";
+    private final java.util.ArrayList<DownloadAction> downloadActions=new java.util.ArrayList<>();
+    private static final class DownloadAction {
+        final java.lang.ref.WeakReference<TextView> view;
+        final java.util.function.Supplier<String> name;
+        final String title;
+        boolean enabled=true;
+        DownloadAction(TextView view,java.util.function.Supplier<String> name,String title){
+            this.view=new java.lang.ref.WeakReference<>(view);this.name=name;this.title=title;
+        }
+    }
+    TextView modelDownloadAction(String title,java.util.function.Supplier<String> name,View.OnClickListener action){
+        TextView view=modelAction(title,v->{
+            if(ModelDownloadService.isDownloading(name.get()))ModelDownloadService.cancel(this);
+            else action.onClick(v);
+        });
+        downloadActions.add(new DownloadAction(view,name,title));
+        updateDownloadCancelButtons();
+        return view;
+    }
+    private void updateDownloadCancelButtons(){
+        java.util.Iterator<DownloadAction> it=downloadActions.iterator();
+        while(it.hasNext()){
+            DownloadAction item=it.next();TextView button=item.view.get();
+            if(button==null){it.remove();continue;}
+            boolean downloading=ModelDownloadService.isDownloading(item.name.get());
+            button.setText(downloading?UiText.pick(this,"Отменить загрузку","Cancel download"):item.title);
+            button.setEnabled(downloading || (item.enabled && !ModelDownloadService.isActive()));
+            button.setAlpha(button.isEnabled()?1f:.4f);
+            if(downloading)button.setVisibility(View.VISIBLE);
+        }
+    }
     private final android.content.BroadcastReceiver downloadReceiver=new android.content.BroadcastReceiver(){
         @Override public void onReceive(android.content.Context context,Intent intent){
             String name=intent.getStringExtra("name"),progress=intent.getStringExtra("progress");
@@ -77,13 +108,16 @@ public class MainActivity extends Activity {
             if(yueAudioTools!=null)yueAudioTools.updateDownloadProgress();
             updateYueAudioToolsButton();
             if(yuePairRefresh!=null)yuePairRefresh.run();
+            updateDownloadCancelButtons();
             if(downloadInfo!=null && name.equals(downloadInfoName))downloadInfo.setText(progress);
             if(done){
                 if(downloadInfo!=null && name.equals(downloadInfoName) && downloadInfo.getParent() instanceof LinearLayout)
                     refreshModelActions((LinearLayout)downloadInfo.getParent(),new File(modelDir(),name));
                 updateModels();updateYueModels();if(levoPage!=null)levoPage.updateModels();
                 String error=intent.getStringExtra("error");
-                Toast.makeText(MainActivity.this,error==null?UiText.pick(MainActivity.this,"Модель загружена","Model downloaded"):error,Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this,intent.getBooleanExtra("cancelled",false)?
+                    (error==null?UiText.pick(MainActivity.this,"Загрузка отменена","Download cancelled"):error):
+                    error==null?UiText.pick(MainActivity.this,"Модель загружена","Model downloaded"):error,Toast.LENGTH_LONG).show();
             }else showDownloadProgress(name,progress);
         }
     };
@@ -318,6 +352,7 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume();
+        updateDownloadCancelButtons();
         progressHandler.removeCallbacks(serviceProgress);progressHandler.post(serviceProgress);
         updateLastPlayer();
         if(levoPage!=null)levoPage.query();
@@ -1132,7 +1167,7 @@ public class MainActivity extends Activity {
             ym.addView(label(i==0 ? UiText.pick(this,"ОСНОВНАЯ МОДЕЛЬ · YuE2-3B","BACKBONE · YuE2-3B") : "VAE",12,accent,true));
             gap(ym,8);
             yueChoiceButtons[i]=modelChoice(v->chooseYueModel(kind));ym.addView(yueChoiceButtons[i]);
-            gap(ym,6);yueDownloadButtons[i]=modelAction(UiText.pick(this,"↓ Скачать выбранную модель","↓ Download selected model"),v->downloadYue(kind));
+            gap(ym,6);yueDownloadButtons[i]=modelDownloadAction(UiText.pick(this,"↓ Скачать выбранную модель","↓ Download selected model"),()->yueSelected[kind]==null?"":yueSelected[kind].name,v->downloadYue(kind));
             ym.addView(yueDownloadButtons[i]);
             gap(ym,6);ym.addView(button(UiText.pick(this,"Импортировать GGUF","Import GGUF"),false,v->pickModels(true,kind)));
         }
@@ -1306,7 +1341,7 @@ public class MainActivity extends Activity {
             modelChoices[i] = modelChoice(v -> chooseIndependentModel(kind));
             modelCard.addView(modelChoices[i]);
             gap(modelCard, 5);
-            aceDownloadButtons[i]=modelAction(UiText.pick(this, "↓ Скачать выбранную модель", "↓ Download selected model"),
+            aceDownloadButtons[i]=modelDownloadAction(UiText.pick(this, "↓ Скачать выбранную модель", "↓ Download selected model"),()->selected[kind].name,
                 v -> downloadModels(new Models.Item[]{selected[kind]}));
             modelCard.addView(aceDownloadButtons[i]);
             gap(modelCard,5);
@@ -1634,6 +1669,8 @@ public class MainActivity extends Activity {
     }
     void setDownloadEnabled(TextView view,boolean enabled) {
         view.setEnabled(enabled);view.setAlpha(enabled?1f:.4f);
+        for(DownloadAction action:downloadActions)if(action.view.get()==view){action.enabled=enabled;break;}
+        updateDownloadCancelButtons();
     }
     void setSelectedModelSummary(TextView view,Models.Item item,boolean present) {
         if(item==null){view.setText(UiText.pick(this,"Не выбрана","Not selected"));return;}
@@ -2045,7 +2082,10 @@ public class MainActivity extends Activity {
                     info.setText(ModelDownloadService.progress());
                     download.setVisibility(View.VISIBLE);
                 }
-                download.setEnabled(!downloading);download.setAlpha(downloading?.4f:1f);
+                download.setText(downloading?UiText.pick(this,"Отменить загрузку","Cancel download"):
+                    UiText.pick(this,"↓ Скачать","↓ Download"));
+                download.setEnabled(downloading || !ModelDownloadService.isActive());
+                download.setAlpha(download.isEnabled()?1f:.4f);
             };
             refreshers.add(refresh);
             row.setOnClickListener(v->{
@@ -2059,6 +2099,9 @@ public class MainActivity extends Activity {
                 if(yueAudioTools!=null)yueAudioTools.updateDownloadProgress();
             });
             download.setOnClickListener(v->{
+                if(ModelDownloadService.matchesPair(mert.name,model.name)){
+                    ModelDownloadService.cancel(this);return;
+                }
                 if(busy || ModelDownloadService.isActive())return;
                 new android.app.AlertDialog.Builder(this)
                     .setTitle(UiText.pick(this,"Скачать модели?","Download models?"))
@@ -2560,7 +2603,7 @@ public class MainActivity extends Activity {
     }
     void addModelActions(LinearLayout row,Models.Item item,String family,int kind,TextView info) {
         LinearLayout actions=new LinearLayout(this);
-        TextView download=button(UiText.pick(this,"↓ Скачать","↓ Download"),false,v->{
+        TextView download=modelDownloadAction(UiText.pick(this,"↓ Скачать","↓ Download"),()->item.name,v->{
             if(busy)return;
             if(item.sha.isEmpty()){Toast.makeText(this,UiText.pick(this,"Нет данных каталога для загрузки","No catalog data for download"),Toast.LENGTH_LONG).show();return;}
             new android.app.AlertDialog.Builder(this)
@@ -2601,7 +2644,7 @@ public class MainActivity extends Activity {
         if(ModelDownloadService.isActive() && item.name.equals(ModelDownloadService.name())){
             downloadInfo=info;downloadInfoName=item.name;
             info.setText(ModelDownloadService.progress());
-            download.setEnabled(false);download.setAlpha(.4f);
+            updateDownloadCancelButtons();
         }
     }
     void refreshModelActions(LinearLayout row,File file) {
@@ -2611,7 +2654,7 @@ public class MainActivity extends Activity {
         boolean exists=file.isFile(), complete=exists && file.length()==(Long)values[2];
         download.setVisibility(complete?View.GONE:View.VISIBLE);
         remove.setVisibility(exists?View.VISIBLE:View.GONE);
-        download.setEnabled(true);download.setAlpha(1f);
+        setDownloadEnabled(download,!complete);
     }
     void showError(String title, String message) {
         if(isFinishing() || isDestroyed())return;

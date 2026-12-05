@@ -27,6 +27,41 @@ final class Models {
     static final Item HEARTMULA = new Item("heartmula-q8_0.gguf",7659674144L,
         "8262fa15b06651fb8f8549fa1b8e506bcf45e21d29439b62ae25e10599ed91b3");
     interface Progress { void update(String text); }
+    static final class DownloadControl {
+        private volatile boolean cancelled;
+        private HttpURLConnection connection;
+        private File partial;
+        synchronized void trackPartial(File file) {
+            check();partial=file;
+        }
+        // Called by the worker only after streams and connections are closed.
+        synchronized boolean discardPartial() {
+            if(partial==null)return true;
+            boolean removed=!partial.exists() || partial.delete();
+            if(removed)partial=null;
+            return removed;
+        }
+        void check() {
+            if(cancelled)throw new java.util.concurrent.CancellationException();
+        }
+        synchronized void attach(HttpURLConnection value) {
+            check();connection=value;
+        }
+        synchronized void detach(HttpURLConnection value) {
+            if(connection==value)connection=null;
+        }
+        void cancel() {
+            HttpURLConnection value;
+            synchronized(this){cancelled=true;value=connection;}
+            // Disconnect may block on a network operation; never do it on the UI thread.
+            if(value!=null)new Thread(value::disconnect,"cancel-model-download").start();
+        }
+        synchronized boolean install(File part,File destination) {
+            check();
+            if(!part.renameTo(destination))return false;
+            partial=null;return true;
+        }
+    }
     static boolean present(File dir, Item[] items) {
         for (Item item : items) if (item == null || new File(dir, item.name).length() != item.size) return false;
         return true;
@@ -92,16 +127,22 @@ final class Models {
         return -1;
     }
     static String digest(File file, Progress progress, String name) throws Exception {
+        return digest(file,progress,name,new DownloadControl());
+    }
+    private static String digest(File file, Progress progress, String name,DownloadControl control) throws Exception {
+        control.check();
         MessageDigest md = MessageDigest.getInstance("SHA-256");
         byte[] buf = new byte[1024 * 1024];
         try (InputStream in = new FileInputStream(file)) {
             int n; long total = 0, last = 0;
             while ((n = in.read(buf)) != -1) {
+                control.check();
                 md.update(buf, 0, n); total += n;
                 if (total - last >= 64L * 1024 * 1024) { progress.update("Проверка " + name + " · " + total / 1048576 + " МБ"); last = total; }
             }
         }
         StringBuilder out = new StringBuilder();
+        control.check();
         for (byte b : md.digest()) out.append(String.format(Locale.ROOT, "%02x", b & 255));
         return out.toString();
     }
@@ -112,14 +153,19 @@ final class Models {
         download(dir,items,progress,yue?"YuE2":"ACE");
     }
     static void download(File dir, Item[] items, Progress progress, String family) throws Exception {
+        download(dir,items,progress,family,new DownloadControl());
+    }
+    static void download(File dir, Item[] items, Progress progress, String family,DownloadControl control) throws Exception {
         for (Item item : items) {
+            control.check();
             File destination = new File(dir, item.name);
             if (destination.exists()) {
                 progress.update("Проверка " + item.name);
-                if (destination.length() == item.size && digest(destination, progress, item.name).equals(item.sha)) continue;
+                if (destination.length() == item.size && digest(destination, progress, item.name,control).equals(item.sha)) continue;
                 throw new Exception("Повреждён или несовместим: " + item.name + ". Удалите файл вручную через настройки приложения и повторите загрузку.");
             }
             File part = new File(dir, item.name + ".download");
+            control.trackPartial(part);
             long offset = part.exists() ? part.length() : 0;
             if (offset > item.size) { if (!part.delete()) throw new Exception("Не удалось удалить неполный файл"); offset = 0; }
             if (dir.getUsableSpace() < item.size - offset + 32L * 1024 * 1024) throw new Exception("Недостаточно свободного места");
@@ -129,9 +175,12 @@ final class Models {
                     "https://huggingface.co/Serveurperso/"+(family.equals("MiniMax")?"MiniMax-Music3-GGUF":family.equals("YuE2")?"YuE2-GGUF":"ACE-Step-1.5-GGUF")+"/resolve/main/";
                 URL url = new URL(base + item.name);
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                control.attach(conn);
+                try {
                 conn.setConnectTimeout(30000); conn.setReadTimeout(60000);
                 if (offset > 0) conn.setRequestProperty("Range", "bytes=" + offset + "-");
                 int code = conn.getResponseCode();
+                control.check();
                 if (code != 200 && code != 206) { conn.disconnect(); throw new Exception("HTTP " + code + " при загрузке " + item.name); }
                 if (code == 200) offset = 0;
                 else {
@@ -143,20 +192,23 @@ final class Models {
                 try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(part, offset > 0)) {
                     byte[] buf = new byte[1024 * 1024]; int n; long last = 0;
                     while ((n = in.read(buf)) != -1) {
+                        control.check();
                         out.write(buf, 0, n); offset += n;
                         if (offset > item.size) throw new Exception("Размер файла превышает ожидаемый");
                         if (offset - last > 4L * 1024 * 1024) {
                             progress.update(String.format(Locale.ROOT, "%s · %d%%", item.name, offset * 100 / item.size)); last = offset;
                         }
                     }
-                } finally { conn.disconnect(); }
+                }
+                } finally { control.detach(conn);conn.disconnect(); }
             }
             progress.update("Проверка " + item.name);
-            if (part.length() != item.size || !digest(part, progress, item.name).equals(item.sha)) {
+            control.check();
+            if (part.length() != item.size || !digest(part, progress, item.name,control).equals(item.sha)) {
                 if (part.length() == item.size) part.delete();
                 throw new Exception("Ошибка размера или SHA-256: " + item.name + ". Повторите загрузку.");
             }
-            if (!part.renameTo(destination)) throw new Exception("Не удалось сохранить " + item.name);
+            if (!control.install(part,destination)) throw new Exception("Не удалось сохранить " + item.name);
         }
     }
 }
